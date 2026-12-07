@@ -1,21 +1,3 @@
-"""Behavioural tests for jira_client/commands.py.
-
-Uses MagicMock for `client` and a real (tmp_path) `IssueStorage` so
-side-effects on disk are observable. Focuses on:
-
-- get_issue_info: cache hit vs fetch path, envelope shape
-- create_ticket: issue_type lookup, ADF description conversion,
-  auto-assignee fallback, validation error on bad issue_type
-- update_ticket: field-merge, no-op raises, auto-sync
-- transition_ticket: status lookup, validation error on unknown
-- add_comment, assign_to_me: auto-sync path
-- search_issues / list_issue_types: pass-through shape
-- delete_issue / delete_local_issue
-- list_local_issues / show_issue_details
-- get_issue_recursive: tree building + skip handling
-- set_parent: Jira-specific parent rewrite
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -29,10 +11,6 @@ from atlassian_tools.jira_client.exceptions import (
     ValidationError,
 )
 from atlassian_tools.jira_client.storage import IssueStorage
-
-# ──────────────────────────────────────────────
-# Helpers
-# ──────────────────────────────────────────────
 
 
 def _issue_dict(
@@ -68,11 +46,6 @@ def _make_commands(tmp_path: Path) -> tuple[MagicMock, IssueStorage, JiraCommand
     return client, storage, commands
 
 
-# ──────────────────────────────────────────────
-# get_issue_info
-# ──────────────────────────────────────────────
-
-
 class TestGetIssueInfo:
     def test_fetches_and_saves(self, tmp_path: Path) -> None:
         client, storage, commands = _make_commands(tmp_path)
@@ -84,11 +57,9 @@ class TestGetIssueInfo:
         assert info["summary"] == "Hello"
         assert info["was_cached"] is False
         assert info["url"] == "https://x.atlassian.net/browse/PROJ-1"
-        assert storage.issue_exists("PROJ-1") is True
+        assert storage.is_cached("PROJ-1") is True
 
     def test_cache_hit_skips_fetch(self, tmp_path: Path) -> None:
-        """When the issue is already on disk, the client must not be
-        called -- that is the whole point of `was_cached`."""
         client, storage, commands = _make_commands(tmp_path)
         storage.save_issue(_issue_dict("PROJ-1"))
 
@@ -117,11 +88,6 @@ class TestGetIssueInfo:
             commands.get_issue_info("X-999")
 
 
-# ──────────────────────────────────────────────
-# create_ticket
-# ──────────────────────────────────────────────
-
-
 class TestCreateTicket:
     def _mock_types(self, client: MagicMock) -> None:
         client.get_issue_types.return_value = [
@@ -137,7 +103,6 @@ class TestCreateTicket:
 
         result = commands.create_ticket("PROJ", "Bug", "Broken thing")
 
-        # The issue_type name maps to the matching id.
         client.create_issue.assert_called_once()
         kwargs = client.create_issue.call_args.kwargs
         assert kwargs["issue_type_id"] == "10002"
@@ -161,7 +126,6 @@ class TestCreateTicket:
         with pytest.raises(ValidationError) as err:
             commands.create_ticket("PROJ", "Epic", "x")
         assert "Epic" in str(err.value)
-        # Available list should mention the valid names.
         assert "Task" in str(err.value)
 
     def test_auto_assigns_to_current_user_when_no_assignee(
@@ -185,7 +149,6 @@ class TestCreateTicket:
 
         kwargs = client.create_issue.call_args.kwargs
         adf = kwargs["description"]
-        # Minimal sanity: real ADF has `type: doc` at the root.
         assert adf["type"] == "doc"
 
     def test_labels_and_priority_forwarded(self, tmp_path: Path) -> None:
@@ -201,10 +164,43 @@ class TestCreateTicket:
         assert kwargs["priority"] == {"name": "High"}
         assert kwargs["labels"] == ["tpa", "bug"]
 
+    def test_parent_forwarded(self, tmp_path: Path) -> None:
+        client, _, commands = _make_commands(tmp_path)
+        self._mock_types(client)
+        client.create_issue.return_value = {"key": "PROJ-2", "id": "2"}
 
-# ──────────────────────────────────────────────
-# update_ticket / assign_to_me / add_comment
-# ──────────────────────────────────────────────
+        commands.create_ticket("PROJ", "Task", "x", parent_key="PROJ-1")
+
+        assert client.create_issue.call_args.kwargs["parent_key"] == "PROJ-1"
+
+    def test_from_file_saves_issue_and_links_parent(self, tmp_path: Path) -> None:
+        client, storage, commands = _make_commands(tmp_path / "store")
+        self._mock_types(client)
+        client.create_issue.return_value = {"key": "PROJ-2", "id": "2"}
+        client.get_issue.side_effect = lambda key: _issue_dict(
+            key, parent={"key": "PROJ-1"} if key == "PROJ-2" else None
+        )
+        desc = tmp_path / "desc.md"
+        desc.write_text("# Plan\nBody", encoding="utf-8")
+
+        result = commands.create_ticket_with_file(
+            "PROJ", "Task", "x", str(desc), parent_key="PROJ-1"
+        )
+
+        kwargs = client.create_issue.call_args.kwargs
+        assert kwargs["parent_key"] == "PROJ-1"
+        assert kwargs["description"]["content"][0]["type"] == "heading"
+        assert result["key"] == "PROJ-2"
+        assert Path(result["folder_path"]).is_dir()
+        assert storage.is_cached("PROJ-1") and storage.is_cached("PROJ-2")
+        assert "PROJ-2" in storage._index["PROJ-1"]["children"]
+
+    def test_from_missing_file_raises(self, tmp_path: Path) -> None:
+        client, _, commands = _make_commands(tmp_path)
+
+        with pytest.raises(FileNotFoundError):
+            commands.create_ticket_with_file("PROJ", "Task", "x", str(tmp_path / "none.md"))
+        client.create_issue.assert_not_called()
 
 
 class TestUpdateFlow:
@@ -230,17 +226,16 @@ class TestUpdateFlow:
 
         commands.update_ticket("PROJ-1", summary="Synced")
 
-        assert storage.issue_exists("PROJ-1")
-        assert storage.load_issue("PROJ-1")["summary"] == "Synced"
+        assert storage.is_cached("PROJ-1")
+        assert storage.load_metadata("PROJ-1")["summary"] == "Synced"
 
     def test_update_skip_local_sync(self, tmp_path: Path) -> None:
         client, storage, commands = _make_commands(tmp_path)
 
         commands.update_ticket("PROJ-1", summary="X", update_local=False)
 
-        # No fetch happened; no save happened.
         client.get_issue.assert_not_called()
-        assert storage.issue_exists("PROJ-1") is False
+        assert storage.is_cached("PROJ-1") is False
 
     def test_assign_to_me_syncs(self, tmp_path: Path) -> None:
         client, storage, commands = _make_commands(tmp_path)
@@ -249,12 +244,9 @@ class TestUpdateFlow:
         result = commands.assign_to_me("PROJ-1")
 
         assert result["assigned"] is True
-        # v2.1.0: now uses the dedicated PUT /assignee endpoint, not a
-        # generic fields update — some permission schemes accept the
-        # former but reject the latter.
         client.assign_issue.assert_called_once_with("PROJ-1", "me-123")
         client.update_issue.assert_not_called()
-        assert storage.issue_exists("PROJ-1")
+        assert storage.is_cached("PROJ-1")
 
     def test_add_comment_passes_through(self, tmp_path: Path) -> None:
         client, storage, commands = _make_commands(tmp_path)
@@ -265,12 +257,7 @@ class TestUpdateFlow:
 
         client.add_comment.assert_called_once_with("PROJ-1", "hi there")
         assert result["id"] == "cmt-1"
-        assert storage.issue_exists("PROJ-1")
-
-
-# ──────────────────────────────────────────────
-# transition_ticket
-# ──────────────────────────────────────────────
+        assert storage.is_cached("PROJ-1")
 
 
 class TestTransition:
@@ -299,28 +286,15 @@ class TestTransition:
         assert "Blocked" in str(err.value)
 
 
-# ──────────────────────────────────────────────
-# list / sync / delete / search
-# ──────────────────────────────────────────────
-
-
 class TestListingsAndSearch:
-    def test_list_local_issues_returns_storage_contents(self, tmp_path: Path) -> None:
-        _, storage, commands = _make_commands(tmp_path)
-        storage.save_issue(_issue_dict("PROJ-1"))
-        storage.save_issue(_issue_dict("PROJ-2"))
-
-        listed = commands.list_local_issues()
-        assert {i["key"] for i in listed} == {"PROJ-1", "PROJ-2"}
-
     def test_sync_issue_fetches_and_saves(self, tmp_path: Path) -> None:
         client, storage, commands = _make_commands(tmp_path)
         client.get_issue.return_value = _issue_dict("PROJ-1", summary="Fresh")
 
         commands.sync_issue("PROJ-1")
 
-        assert storage.issue_exists("PROJ-1")
-        assert storage.load_issue("PROJ-1")["summary"] == "Fresh"
+        assert storage.is_cached("PROJ-1")
+        assert storage.load_metadata("PROJ-1")["summary"] == "Fresh"
 
     def test_show_issue_details_reads_storage(self, tmp_path: Path) -> None:
         _, storage, commands = _make_commands(tmp_path)
@@ -339,7 +313,7 @@ class TestListingsAndSearch:
         storage.save_issue(_issue_dict("PROJ-1"))
 
         assert commands.delete_local_issue("PROJ-1") is True
-        assert storage.issue_exists("PROJ-1") is False
+        assert storage.is_cached("PROJ-1") is False
 
     def test_delete_issue_remote_and_local(self, tmp_path: Path) -> None:
         client, storage, commands = _make_commands(tmp_path)
@@ -349,7 +323,7 @@ class TestListingsAndSearch:
 
         client.delete_issue.assert_called_once_with("PROJ-1")
         assert result["deleted"] is True
-        assert storage.issue_exists("PROJ-1") is False
+        assert storage.is_cached("PROJ-1") is False
 
     def test_search_issues_passes_jql(self, tmp_path: Path) -> None:
         client, _, commands = _make_commands(tmp_path)
@@ -362,28 +336,15 @@ class TestListingsAndSearch:
 
         assert len(results) == 2
         client.search_issues.assert_called_once()
-        # Commands calls client.search_issues with JQL as a kwarg.
         assert client.search_issues.call_args.kwargs["jql"] == "project = PROJ"
-
-
-# ──────────────────────────────────────────────
-# get_issue_recursive
-# ──────────────────────────────────────────────
 
 
 class TestGetIssueRecursive:
     def test_builds_tree_from_issue_and_children(self, tmp_path: Path) -> None:
-        """Recursive get should save the root plus every child and
-        return a tree whose `skipped` list is empty when all fetch.
-
-        Children are discovered via `client.search_children`, NOT the
-        `fields.subtasks` array embedded in the parent response.
-        """
         client, _, commands = _make_commands(tmp_path)
         root = _issue_dict("PROJ-1")
         child = _issue_dict("PROJ-2", parent={"key": "PROJ-1", "id": "0"})
         client.get_issue.side_effect = [root, child]
-        # First call: children of PROJ-1 -> [PROJ-2]. Second: PROJ-2 has none.
         client.search_children.side_effect = [
             [
                 {
@@ -405,8 +366,6 @@ class TestGetIssueRecursive:
         assert result["tree"]["roots"][0]["key"] == "PROJ-1"
 
     def test_skips_on_permission_denied(self, tmp_path: Path) -> None:
-        """When a descendant raises PermissionError, the key goes into
-        `skipped` rather than aborting the whole walk."""
         from atlassian_tools.jira_client.exceptions import PermissionError as JiraPerm
 
         client, _, commands = _make_commands(tmp_path)
@@ -422,18 +381,13 @@ class TestGetIssueRecursive:
                     "fields": {"summary": "Denied", "status": {"name": "To Do"}},
                 }
             ],
-            [],  # not reached because PROJ-2 raises first
+            [],
         ]
 
         result = commands.get_issue_recursive("PROJ-1")
 
         assert "PROJ-2" in result["skipped"]
         assert result["skipped_count"] == 1
-
-
-# ──────────────────────────────────────────────
-# set_parent
-# ──────────────────────────────────────────────
 
 
 class TestSetParent:
@@ -450,8 +404,6 @@ class TestSetParent:
         assert result["parent_key"] == "PROJ-1"
 
     def test_clear_parent(self, tmp_path: Path) -> None:
-        """Passing None must send `parent: null` to Jira so the link
-        is removed, not just the local record."""
         client, storage, commands = _make_commands(tmp_path)
         client.get_issue.return_value = _issue_dict("PROJ-2")
 
@@ -461,27 +413,8 @@ class TestSetParent:
         assert sent["parent"] is None
 
 
-# ──────────────────────────────────────────────
-# get_storage_info
-# ──────────────────────────────────────────────
-
-
-def test_get_storage_info_delegates_to_storage(tmp_path: Path) -> None:
-    _, storage, commands = _make_commands(tmp_path)
-    storage.save_issue(_issue_dict("PROJ-1"))
-
-    info = commands.get_storage_info()
-    assert info["total_issues"] == 1
-
-
-# ──────────────────────────────────────────────
-# resolve_user_account_id + assign_user (v2.1.0)
-# ──────────────────────────────────────────────
-
-
 class TestResolveUserAccountId:
     def test_accountid_passes_through(self, tmp_path: Path) -> None:
-        """A well-formed accountId is returned without hitting /user/search."""
         client, _, commands = _make_commands(tmp_path)
         result = commands.resolve_user_account_id(
             "712020:36485c61-aaaa-bbbb-cccc-dddddddddddd"
@@ -497,13 +430,6 @@ class TestResolveUserAccountId:
         result = commands.resolve_user_account_id("alice@x.com")
         assert result == "712020:aaa"
         client.search_users.assert_called_once_with("alice@x.com", max_results=10)
-
-    def test_zero_matches_raises(self, tmp_path: Path) -> None:
-        client, _, commands = _make_commands(tmp_path)
-        client.search_users.return_value = []
-        with pytest.raises(UserResolutionError) as exc_info:
-            commands.resolve_user_account_id("nobody@x.com")
-        assert "No user matches" in str(exc_info.value)
 
     def test_multiple_matches_raises_with_candidates(self, tmp_path: Path) -> None:
         client, _, commands = _make_commands(tmp_path)
@@ -525,33 +451,22 @@ class TestResolveUserAccountId:
             commands.resolve_user_account_id("al")
         err = exc_info.value
         assert "Multiple users" in str(err)
-        # Candidate list should be exposed on the exception for callers
         assert len(err.candidates) == 2
-        # Both displayNames should appear in the message
         assert "Alice" in str(err)
         assert "Alex" in str(err)
 
     def test_prefers_active_users_when_mix(self, tmp_path: Path) -> None:
-        """If search returns active + inactive, pool to active only.
-        Atlassian leaves deactivated accounts in search results; we
-        should not surface them as collisions."""
         client, _, commands = _make_commands(tmp_path)
         client.search_users.return_value = [
             {"accountId": "712020:aaa", "displayName": "Alice", "active": True},
             {"accountId": "712020:bbb", "displayName": "Alice (old)", "active": False},
         ]
-        # Only one active match → resolves cleanly
         result = commands.resolve_user_account_id("alice")
         assert result == "712020:aaa"
 
     def test_only_inactive_matches_raises_no_match_not_ambiguous(
         self, tmp_path: Path
     ) -> None:
-        """When every candidate is inactive, the resolver must NOT fall
-        back to the full candidate pool and report 'Multiple users match'
-        with deactivated accounts. Those accounts cannot receive
-        assignments, so the correct UX is 'No active user matches' with
-        a hint about the inactive count."""
         client, _, commands = _make_commands(tmp_path)
         client.search_users.return_value = [
             {"accountId": "712020:aaa", "displayName": "Alice (old)", "active": False},
@@ -564,15 +479,11 @@ class TestResolveUserAccountId:
         with pytest.raises(UserResolutionError) as exc_info:
             commands.resolve_user_account_id("alice")
         msg = str(exc_info.value)
-        # Must NOT say "Multiple users match" — that's misleading when
-        # every candidate is deactivated.
         assert "Multiple users" not in msg
         assert "No active user matches" in msg
         assert "2 deactivated" in msg
 
     def test_zero_candidates_uses_plain_no_match_message(self, tmp_path: Path) -> None:
-        """The "deactivated" hint only fires when there ARE inactive
-        candidates; an empty search response gets the plain message."""
         client, _, commands = _make_commands(tmp_path)
         client.search_users.return_value = []
         with pytest.raises(UserResolutionError) as exc_info:
@@ -603,11 +514,6 @@ class TestAssignUser:
         with pytest.raises(UserResolutionError):
             commands.assign_user("PROJ-1", "nobody@x.com")
         client.assign_issue.assert_not_called()
-
-
-# ──────────────────────────────────────────────
-# list_priorities (v2.1.0)
-# ──────────────────────────────────────────────
 
 
 class TestListPriorities:

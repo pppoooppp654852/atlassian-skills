@@ -1,13 +1,3 @@
-"""Unit tests for jira_client/error_format.py.
-
-The formatter must:
-- Break field-level errors into one line per field.
-- Use errorMessages when there are no field errors.
-- Fall back to raw body when shape is unknown.
-- Append valid priorities when the priority field is rejected AND a
-  client is supplied.
-"""
-
 from __future__ import annotations
 
 import json
@@ -52,8 +42,6 @@ def test_empty_body_returns_status_only() -> None:
 
 
 def test_priority_error_enriched_with_valid_values() -> None:
-    """When the error mentions `priority` AND a client is given, append
-    the valid values pulled from the client."""
     client = MagicMock()
     client.get_priorities.return_value = [
         {"id": "1", "name": "P0"},
@@ -91,8 +79,6 @@ def test_priority_error_enriched_with_project_scope() -> None:
 
 
 def test_priority_enrichment_silently_skipped_on_client_error() -> None:
-    """If the follow-up priority fetch raises, the formatter must still
-    return the basic validation message — no exception propagates."""
     client = MagicMock()
     client.get_priorities.side_effect = RuntimeError("boom")
     body = json.dumps({"errorMessages": [], "errors": {"priority": "Invalid."}})

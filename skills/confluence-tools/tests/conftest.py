@@ -1,11 +1,3 @@
-"""Shared fixtures for the confluence-tools skill tests.
-
-The skill's code is the `atlassian-tools` CLI in the sibling jira-tools
-skill, reached through this skill's `scripts/confluence` wrapper. Tests run
-the wrapper exactly as SKILL.md tells an agent to, and read remote state
-through the same package's ConfluenceClient.
-"""
-
 from __future__ import annotations
 
 import json
@@ -22,16 +14,12 @@ from typing import Any
 import pytest
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
-# The fixed path SKILL.md tells agents to use.
 SCRIPTS = Path.home() / ".claude" / "skills" / "jira-tools" / "scripts"
 WRAPPER = Path.home() / ".claude" / "skills" / "confluence-tools" / "scripts" / "confluence"
 sys.path.insert(0, str(SCRIPTS / "src"))
 
 DOMAIN = os.environ.get("ATLASSIAN_DOMAIN", "")
-# Tests write only under a temporary parent page in the runner's default space
-# (usually the personal ~space), created per session and deleted at the end.
 SANDBOX_SPACE = os.environ.get("CONFLUENCE_SPACE_KEY", "")
-# Read-only reference page any runner can read (set its ID and title in env).
 LONG_LIVED_PAGE = (
     os.environ.get("CONFLUENCE_REFERENCE_PAGE_ID", ""),
     os.environ.get("CONFLUENCE_REFERENCE_PAGE_TITLE", ""),
@@ -49,15 +37,10 @@ def unique_title(label: str) -> str:
 def run_cli(
     storage: Path, *args: str, timeout: int = 180
 ) -> subprocess.CompletedProcess[str]:
-    """Run the wrapper as SKILL.md documents it, with no TTY on stdin (like an
-    agent's Bash tool). `-o` keeps each test's cache in its own directory."""
     cmd = [str(WRAPPER), "-o", str(storage), *args]
     return subprocess.run(
         cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL
     )
-
-
-# ── remote state helpers ────────────────────────────────────────────────
 
 
 def get_adf(client: Any, page_id: str) -> dict[str, Any]:
@@ -88,11 +71,6 @@ def text_of(node: Any) -> str:
 
 
 def split_sections(adf: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
-    """Top-level nodes grouped under the heading text that precedes them.
-
-    Nodes before the first heading are keyed by "". Each heading node is
-    the first element of its own group.
-    """
     sections: dict[str, list[dict[str, Any]]] = {"": []}
     current = ""
     for node in adf.get("content", []):
@@ -103,7 +81,6 @@ def split_sections(adf: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     return sections
 
 
-# Keys Confluence (re)generates on every save; they carry no authored content.
 SERVER_MANAGED_KEYS = {
     "localId", "macroId", "_parentId", "__confluenceMetadata", "__fileName", "__fileMimeType", "__fileSize",
     "placeholder",
@@ -111,7 +88,6 @@ SERVER_MANAGED_KEYS = {
 
 
 def normalize_adf(node: Any) -> Any:
-    """Drop server-managed keys so before/after comparisons see only content."""
     if isinstance(node, dict):
         return {
             k: normalize_adf(v) for k, v in node.items() if k not in SERVER_MANAGED_KEYS
@@ -122,8 +98,7 @@ def normalize_adf(node: Any) -> Any:
 
 
 def delete_quietly(client: Any, page_id: str) -> None:
-    """Delete a test page; Confluence DELETE sporadically returns 500, so retry."""
-    from atlassian_tools.shared.exceptions import AtlassianAPIError, NotFoundError
+    from atlassian_tools.confluence_client.exceptions import ConfluenceAPIError, NotFoundError
 
     for attempt in range(3):
         try:
@@ -131,13 +106,10 @@ def delete_quietly(client: Any, page_id: str) -> None:
             return
         except NotFoundError:
             return
-        except AtlassianAPIError as exc:
+        except ConfluenceAPIError as exc:
             if attempt == 2:
                 warnings.warn(f"could not delete test page {page_id}: {exc}")
             time.sleep(2)
-
-
-# ── fixtures ────────────────────────────────────────────────────────────
 
 
 @pytest.fixture(scope="session")
@@ -160,7 +132,6 @@ def client() -> Any:
 
 @pytest.fixture(scope="session")
 def sandbox_parent(client: Any) -> Iterator[str]:
-    """Temporary parent page holding everything a test session creates."""
     from atlassian_tools.confluence_client.converter_adf import markdown_to_adf
 
     page = client.create_page(
@@ -174,8 +145,6 @@ def sandbox_parent(client: Any) -> Iterator[str]:
 
 
 class Sandbox:
-    """Creates pages under the session parent and deletes them afterwards."""
-
     def __init__(self, client: Any, workdir: Path, parent: str) -> None:
         self.client = client
         self.workdir = workdir
@@ -200,7 +169,6 @@ class Sandbox:
         return page_id
 
     def create_adf(self, adf: dict[str, Any], title: str) -> str:
-        """For content markdown cannot express (task lists, layouts, ...)."""
         page = self.client.create_page(
             SANDBOX_SPACE, title, json.dumps(adf), "atlas_doc_format",
             parent_id=self.parent,
@@ -209,7 +177,6 @@ class Sandbox:
         return page["id"]
 
     def adopt(self, page_id: str) -> None:
-        """Register a page someone else (e.g. the agent) created, for cleanup."""
         self.page_ids.append(page_id)
 
     def find_by_title(self, title: str) -> str | None:
@@ -221,7 +188,7 @@ class Sandbox:
         return results[0]["id"] if results else None
 
     def cleanup(self) -> None:
-        for page_id in reversed(self.page_ids):  # children before parents
+        for page_id in reversed(self.page_ids):
             delete_quietly(self.client, page_id)
 
 
@@ -232,7 +199,6 @@ def sandbox(client: Any, sandbox_parent: str, tmp_path: Path) -> Iterator[Sandbo
     box.cleanup()
 
 
-# A page using the Markdown conventions references/markdown.md documents.
 RICH_MD = """\
 Owner: Alice
 
@@ -278,8 +244,6 @@ def _t(text: str, *marks: dict[str, Any]) -> dict[str, Any]:
     return node
 
 
-# ADF nodes that v2.x lost on retrieve -> update (Markdown has no syntax for
-# them); the converter must now keep each one exactly.
 RICH_NODES: dict[str, dict[str, Any]] = {
     "panel": {"type": "panel", "attrs": {"panelType": "warning"}, "content": [_p(_t("panel text"))]},
     "expand": {"type": "expand", "attrs": {"title": "Details"}, "content": [_p(_t("hidden text"))]},
@@ -326,15 +290,11 @@ def heading(text: str, level: int = 2) -> dict[str, Any]:
 
 
 def lossy_page_adf() -> dict[str, Any]:
-    """A page whose 'Summary' section is plain text and whose other sections
-    hold every RICH_NODES type."""
     content = [heading("Summary"), _p(_t("Status: draft"))]
     for name, node in RICH_NODES.items():
         content += [heading(f"Section {name}"), node]
     return {"type": "doc", "version": 1, "content": content}
 
-
-# ── agent run records (test_agent_e2e.py) ───────────────────────────────
 
 RESULTS_DIR = SKILL_DIR / "tests" / "results" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
 AGENT_RECORDS: list[dict[str, Any]] = []
@@ -347,7 +307,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: Any) -> Iterator[None]:
     record = getattr(item, "agent_record", None)
     if record is None or report.when != "call":
         return
-    record["passed"] = report.passed
+    record["outcome"] = report.outcome
     if report.failed:
         crash = getattr(report.longrepr, "reprcrash", None)
         record["failure"] = crash.message if crash else str(report.longrepr)[-800:]
@@ -379,10 +339,10 @@ def pytest_terminal_summary(terminalreporter: Any) -> None:
             return sum(r[key] for r in runs) / len(runs)
 
         write(
-            f"{case:<50}{sum(r['passed'] for r in runs):>4}/{n:<1}"
+            f"{case:<50}{sum(r['outcome'] == 'passed' for r in runs):>4}/{n:<1}"
             f"{avg('cost_usd'):>8.3f}{avg('turns'):>7.1f}{avg('tool_calls'):>7.1f}"
             f"{avg('tool_errors'):>5.1f}{avg('output_tokens'):>9.0f}"
         )
     total = sum(r["cost_usd"] for r in AGENT_RECORDS)
-    passed = sum(r["passed"] for r in AGENT_RECORDS)
+    passed = sum(r["outcome"] == "passed" for r in AGENT_RECORDS)
     write(f"total: {passed}/{len(AGENT_RECORDS)} passed, ${total:.2f}")

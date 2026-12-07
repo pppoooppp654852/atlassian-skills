@@ -1,17 +1,3 @@
-#!/usr/bin/env python3
-"""
-Confluence CLI: retrieve pages as lossless Markdown, edit, and publish.
-
-  retrieve <page>            Fetch the page; prints where its .md is
-  update <page> --file F     Publish an edited .md (uploads local images)
-  create F -s SPACE -p PARENT -t TITLE
-  replace-section <page> --heading H --file F
-  search "<words>"           Title matches first, then full text
-
-Markdown conventions for Confluence features: confluence-tools
-references/markdown.md. Run `<command> --help` for flags.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -25,8 +11,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from .confluence_client import ConfluenceClient, ConfluenceCommands
-from .confluence_client.commands import ContentReductionError
+from .confluence_client.client import ConfluenceClient
+from .confluence_client.commands import ConfluenceCommands, ContentReductionError
 from .confluence_client.converter_adf import adf_to_markdown, markdown_to_adf
 from .confluence_client.exceptions import (
     AuthenticationError,
@@ -45,31 +31,12 @@ logger = logging.getLogger(__name__)
 
 
 def extract_page_id(page_id_or_url: str) -> str:
-    """
-    Extract page ID from Confluence URL or return page ID if already numeric
-
-    Args:
-        page_id_or_url: Either a page ID (e.g., "123456") or full URL
-                       (e.g., "https://domain.atlassian.net/wiki/spaces/SPACE/pages/123456/Title")
-
-    Returns:
-        Page ID as string
-
-    Examples:
-        >>> extract_page_id("123456")
-        "123456"
-        >>> extract_page_id("https://your-site.atlassian.net/wiki/spaces/DEV/pages/123456789/Page+Title")
-        "123456789"
-    """
-    # If it's already a numeric page ID, return it
     if page_id_or_url.isdigit():
         return page_id_or_url
 
-    # Try to extract page ID from URL
-    # Pattern: /pages/{pageId}/ or /pages/{pageId}
     patterns = [
-        r"/pages/(\d+)",  # Matches /pages/123456 or /pages/123456/title
-        r"pageId=(\d+)",  # Matches ?pageId=123456 (alternative format)
+        r"/pages/(\d+)",
+        r"pageId=(\d+)",
     ]
 
     for pattern in patterns:
@@ -77,30 +44,18 @@ def extract_page_id(page_id_or_url: str) -> str:
         if match:
             return match.group(1)
 
-    # TinyUI URL: /wiki/x/{base64url_encoded_id}
     from atlassian_tools.confluence_client.url_resolver import resolve_tiny_url
 
     tiny_result = resolve_tiny_url(page_id_or_url)
     if tiny_result:
         return tiny_result
 
-    # If no pattern matched, assume it's already a page ID
     return page_id_or_url
 
 
-def _load_credentials_legacy() -> tuple[str | None, str | None, str | None]:
-    """Legacy credential loader - kept for backward compatibility in tests."""
-    domain = os.getenv("ATLASSIAN_DOMAIN")
-    email = os.getenv("ATLASSIAN_EMAIL")
-    api_token = os.getenv("ATLASSIAN_API_TOKEN")
-    return domain, email, api_token
-
-
 def cmd_retrieve(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
-    """Retrieve wiki page command"""
     as_json = getattr(args, "json", False)
     try:
-        # Extract page ID from URL if needed
         page_id = extract_page_id(args.page_id)
         recursive = getattr(args, "recursive", False)
 
@@ -154,10 +109,8 @@ def cmd_retrieve(commands: ConfluenceCommands, args: argparse.Namespace) -> None
 
 
 def cmd_sync(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
-    """Sync page command"""
     try:
         if args.all:
-            # Sync all pages
             pages = commands.storage.list_pages()
             total = len(pages)
             print(f"Syncing {total} pages...")
@@ -178,7 +131,6 @@ def cmd_sync(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
 
             print(f"\n✓ Sync complete: {success_count} succeeded, {fail_count} failed")
         else:
-            # Sync single page
             if not args.page_id:
                 print(
                     "Error: page_id is required when --all is not specified",
@@ -197,14 +149,10 @@ def cmd_sync(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_list(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
-    """List local pages command"""
     as_json = getattr(args, "json", False)
     try:
-        pages = commands.list_local_pages()
+        pages = commands.storage.list_pages()
     except OSError as e:
-        # Storage dir unreadable / index corrupted. In --json mode we
-        # must still emit a single envelope on stdout so the contract
-        # holds; otherwise stdout stays empty and the agent misparses.
         if as_json:
             emit_error("storage", message=str(e))
         else:
@@ -224,7 +172,6 @@ def cmd_list(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_info(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
-    """Show page info command"""
     as_json = getattr(args, "json", False)
     page_id = extract_page_id(args.page_id)
     metadata = commands.show_page_info(page_id)
@@ -251,7 +198,6 @@ def cmd_info(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_delete_from_confluence(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
-    """Move a page (or whiteboard, database, folder, embed) to the trash."""
     content_id = extract_page_id(args.page_id)
     found = commands.client.find_content(content_id)
     if not found:
@@ -283,8 +229,7 @@ def cmd_delete_from_confluence(commands: ConfluenceCommands, args: argparse.Name
 
 
 def cmd_storage(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
-    """Show storage info command"""
-    info = commands.get_storage_info()
+    info = commands.storage.get_stats()
     print("\n✓ Storage statistics:")
     print(f"  Directory: {info['storage_dir']}")
     print(f"  Total pages: {info['total_pages']}")
@@ -294,7 +239,6 @@ def cmd_storage(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_create(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
-    """Create a page from Markdown; local images become attachments."""
     from .confluence_client.image_upload import (
         BLOCKING_STATUSES,
         find_local_images,
@@ -342,7 +286,6 @@ def cmd_create(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
         )
         page_id = page["id"]
         if images:
-            # Attachments need the page to exist, so the body follows them.
             content, results = upload_images_and_rewrite(client, page_id, content, base_dir=file_path.parent)
             failed = [r for r in results if r["status"] in BLOCKING_STATUSES]
             if failed:
@@ -375,24 +318,6 @@ def cmd_create(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
 def _try_patch_merge(
     base_content: str, remote_content: str, local_content: str
 ) -> tuple[bool, str]:
-    """
-    3-way merge: apply the local edits, ``diff(base, local)``, onto
-    *remote_content*. *base_content* is the version the local file was
-    retrieved from; without it, a diff against remote would also revert
-    every edit someone else made since.
-
-    A hunk whose original lines (with their context) are no longer in the
-    remote text was edited on both sides: it is skipped as a conflict, so
-    the other edit is never overwritten.
-
-    Returns:
-        (success, merged_content)
-        success=True  — all hunks applied cleanly
-        success=False — one or more hunks conflicted (merged_content is the
-                        partial result with clean hunks applied; conflicting
-                        hunks skipped)
-    """
-
     diff_lines = list(
         difflib.unified_diff(
             base_content.splitlines(keepends=True),
@@ -416,7 +341,7 @@ def _try_patch_merge(
             i += 1
             continue
 
-        orig_start = int(m.group(1)) - 1  # 0-indexed
+        orig_start = int(m.group(1)) - 1
         i += 1
 
         context: list[tuple[str, str]] = []
@@ -466,27 +391,7 @@ def _check_version_conflict(
     args: argparse.Namespace,
     new_ids: dict[str, str] | None = None,
 ) -> tuple[bool, str | None]:
-    """
-    Check if the remote page version is ahead of the local cached version.
-
-    When a conflict is detected:
-      1. Syncs latest remote content to local cache.
-      2. Attempts automatic patch-merge (apply local diff onto remote).
-         - Clean merge: proceeds automatically, no prompt.
-         - Conflicts: shows diff and prompts:
-             (a) patch — apply clean hunks and proceed
-             (b) abort — cancel (also the default on EOF / non-interactive)
-
-    *new_ids* maps the media id of each SVG just uploaded to its new
-    version's id, which the re-synced page already shows: the merge base and
-    the local file get it too, so lines near the image still merge.
-
-    Returns:
-        (True,  merged_content) — proceed with merged content
-        (True,  None)           — no conflict, proceed with original file
-        (False, None)           — aborted
-    """
-    local_meta = commands.storage.load_page(page_id)
+    local_meta = commands.storage.load_metadata(page_id)
     if not local_meta:
         return True, None
 
@@ -511,8 +416,6 @@ def _check_version_conflict(
     if remote_version is None or remote_version <= local_version:
         return True, None
 
-    # The cached ADF is the version the local file came from: the merge base.
-    # Read it and the local file BEFORE syncing overwrites both.
     base_adf = commands.storage.load_adf(page_id)
     base_md = commands.storage.markdown_for(page_id, base_adf) if base_adf is not None else None
     local_file_md = ""
@@ -533,7 +436,6 @@ def _check_version_conflict(
     except Exception as e:
         print(f"   Warning: Could not sync page: {e}")
 
-    # Prefer ADF -> markdown for consistent merge base
     remote_adf = commands.storage.load_adf(page_id)
     if remote_adf is not None:
         remote_md = commands.storage.markdown_for(page_id, remote_adf)
@@ -559,7 +461,6 @@ def _check_version_conflict(
         )
         return True, merged
 
-    # Patch had conflicts — show diff and prompt
     diff_lines = list(
         difflib.unified_diff(
             remote_md.splitlines(keepends=True),
@@ -602,9 +503,6 @@ def _check_version_conflict(
 
 
 def _abort_on_failed_uploads(upload_results: list[dict[str, Any]]) -> None:
-    """Exit before saving the page if any image could not be uploaded
-    (missing file, not an image, over the site's size limit): saving anyway
-    publishes a broken image."""
     from .confluence_client.image_upload import BLOCKING_STATUSES
 
     failed = [r for r in upload_results if r["status"] in BLOCKING_STATUSES]
@@ -619,10 +517,6 @@ def _abort_on_failed_uploads(upload_results: list[dict[str, Any]]) -> None:
 def _upload_edited_svgs(
     commands: ConfluenceCommands, page_id: str, content: str, base_dir: Path
 ) -> list[dict[str, Any]]:
-    """Upload the SVG files edited since the retrieve, as new versions of
-    their attachments. Runs before the page is merged or saved, so a re-sync
-    finds them published instead of overwriting them. Exits, saving nothing
-    more, if one was replaced on Confluence meanwhile or fails to upload."""
     from .confluence_client import svg_files
 
     edited = svg_files.find_edited(content, base_dir, commands.storage.svg_records(page_id))
@@ -648,7 +542,6 @@ def _upload_edited_svgs(
 
 
 def _live_markdown(commands: ConfluenceCommands, page_id: str) -> str:
-    """The page as it is now, in the Markdown retrieve would write."""
     adf = commands.storage.load_adf(page_id)
     if adf is None:
         page = commands.client.get_page(page_id, body_format="atlas_doc_format")
@@ -657,9 +550,6 @@ def _live_markdown(commands: ConfluenceCommands, page_id: str) -> str:
 
 
 def _change_summary(before: str, after: str, extra: list[str] | None = None, limit: int = 40) -> str:
-    """What the update changed, as a short unified diff (so the agent need not
-    re-read versions to confirm its edit). *extra*: more diff lines, such as
-    those of uploaded SVG files."""
     lines = [
         ln
         for ln in difflib.unified_diff(before.splitlines(), after.splitlines(), lineterm="", n=0)
@@ -676,7 +566,6 @@ def _change_summary(before: str, after: str, extra: list[str] | None = None, lim
 def _report_saved(
     args: argparse.Namespace, commands: ConfluenceCommands, page: dict[str, Any], **extra: Any
 ) -> None:
-    """Print the outcome of a write; a page_saved envelope with --json."""
     page_id = str(page.get("id", ""))
     version = (page.get("version") or {}).get("number")
     data = {
@@ -699,7 +588,6 @@ def _report_saved(
 
 
 def cmd_update(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
-    """Publish an edited Markdown file; local images become attachments."""
     from .confluence_client import svg_files
     from .confluence_client.image_upload import upload_images_and_rewrite
 
@@ -711,12 +599,11 @@ def cmd_update(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
     content = file_path.read_text(encoding="utf-8")
     svg_uploads = _upload_edited_svgs(commands, page_id, content, file_path.parent)
 
-    # Someone saved the page after our retrieve: merge or stop, never overwrite.
     should_proceed, merged_content = _check_version_conflict(
         commands,
         page_id,
         args,
-        {u["file_id"]: u["new_id"] for u in svg_uploads if u["status"] == "uploaded" and u.get("new_id")},
+        {u["file_id"]: u["new_id"] for u in svg_uploads if u["status"] == "uploaded"},
     )
     if not should_proceed:
         sys.exit(1)
@@ -730,7 +617,7 @@ def cmd_update(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
     content = svg_files.apply_uploads(content, svg_uploads)
     before = _live_markdown(commands, page_id)
     for u in svg_uploads:
-        if u["status"] == "uploaded" and u.get("new_id"):
+        if u["status"] == "uploaded":
             before = before.replace(u["file_id"], u["new_id"])
 
     adf_doc = markdown_to_adf(content)
@@ -759,7 +646,6 @@ def cmd_update(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
                 )
             except ConfluenceAPIError:
                 logger.warning("Could not set page width (non-fatal)")
-        # Re-read what Confluence stored: the next update merges against it.
         cached = commands.retrieve_page(page_id, force=True)
         after = Path(cached["markdown_file"]).read_text(encoding="utf-8") if cached.get("markdown_file") else ""
         _report_saved(
@@ -783,7 +669,6 @@ def cmd_update(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
         sys.exit(1)
 
 def cmd_versions(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
-    """List version history for a page (latest 20 versions)"""
     page_id = extract_page_id(args.page_id)
     try:
         versions = commands.client.get_page_versions(page_id, limit=20)
@@ -809,7 +694,6 @@ def cmd_versions(commands: ConfluenceCommands, args: argparse.Namespace) -> None
 
 
 def cmd_get_version(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
-    """Retrieve a specific historical version of a page"""
     page_id = extract_page_id(args.page_id)
     version_num = args.version if args.version is not None else getattr(args, "version_number", None)
     if version_num is None:
@@ -825,11 +709,9 @@ def cmd_get_version(commands: ConfluenceCommands, args: argparse.Namespace) -> N
         when = version_info.get("createdAt", "")[:16].replace("T", " ")
         adf_value = resp.get("body", {}).get("atlas_doc_format", {}).get("value", "")
 
-        # Parse ADF and convert to markdown
         adf_doc = json.loads(adf_value) if adf_value else {"type": "doc", "content": []}
         md_content = adf_to_markdown(adf_doc)
 
-        # Save to versioned directory
         safe_title = re.sub(r"[^\w\s-]", "", title).strip().replace(" ", "_")
         version_dir = (
             commands.storage.storage_dir
@@ -865,7 +747,6 @@ def cmd_get_version(commands: ConfluenceCommands, args: argparse.Namespace) -> N
 
 
 def cmd_restrict(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
-    """Set or clear page-level read restriction."""
     page_id = extract_page_id(args.page_id)
 
     if args.clear:
@@ -876,7 +757,6 @@ def cmd_restrict(commands: ConfluenceCommands, args: argparse.Namespace) -> None
         )
         return
 
-    # Collect accountIds from --users and/or --participants-file
     account_ids: list[str] = []
     emails_seen: set[str] = set()
 
@@ -885,7 +765,6 @@ def cmd_restrict(commands: ConfluenceCommands, args: argparse.Namespace) -> None
         if not email or email in emails_seen:
             return
         emails_seen.add(email)
-        # If already looks like an accountId (no @), use directly
         if "@" not in email:
             account_ids.append(email)
             return
@@ -931,7 +810,6 @@ def cmd_restrict(commands: ConfluenceCommands, args: argparse.Namespace) -> None
 
 
 def cmd_attach(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
-    """Upload one or more files as attachments to a Confluence page."""
     page_id = extract_page_id(args.page_id)
     comment = args.comment or ""
 
@@ -956,7 +834,6 @@ def cmd_attach(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_labels(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
-    """List labels on a page."""
     page_id = extract_page_id(args.page_id)
     labels = commands.client.get_page_labels(page_id)
     if labels:
@@ -970,7 +847,6 @@ def cmd_labels(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_add_label(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
-    """Add labels to a page."""
     page_id = extract_page_id(args.page_id)
     labels = args.labels
     commands.client.add_page_labels(page_id, labels)
@@ -978,7 +854,6 @@ def cmd_add_label(commands: ConfluenceCommands, args: argparse.Namespace) -> Non
 
 
 def cmd_remove_label(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
-    """Remove labels from a page (by name)."""
     page_id = extract_page_id(args.page_id)
     for label in args.labels:
         commands.client.remove_page_label(page_id, label)
@@ -986,7 +861,6 @@ def cmd_remove_label(commands: ConfluenceCommands, args: argparse.Namespace) -> 
 
 
 def cmd_comments(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
-    """List footer comments on a page."""
     page_id = extract_page_id(args.page_id)
     comments = commands.client.get_page_comments(
         page_id, limit=getattr(args, "limit", 25)
@@ -1009,7 +883,6 @@ def cmd_comments(commands: ConfluenceCommands, args: argparse.Namespace) -> None
 
 
 def cmd_add_comment(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
-    """Add a footer comment to a page."""
     page_id = extract_page_id(args.page_id)
     adf = markdown_to_adf(args.text)
     commands.client.add_page_comment(page_id, json.dumps(adf))
@@ -1017,7 +890,6 @@ def cmd_add_comment(commands: ConfluenceCommands, args: argparse.Namespace) -> N
 
 
 def cmd_find_user(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
-    """Look up people by name, e.g. for the accountId of a mention."""
     users = commands.client.find_users(args.query, limit=args.limit)
     if args.json:
         emit_json("users", {"query": args.query, "users": users})
@@ -1030,7 +902,6 @@ def cmd_find_user(commands: ConfluenceCommands, args: argparse.Namespace) -> Non
 
 
 def cmd_spaces(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
-    """List Confluence spaces."""
     spaces = commands.client.list_spaces(limit=getattr(args, "limit", 25))
     if spaces:
         print(f"Spaces ({len(spaces)}):\n")
@@ -1045,13 +916,11 @@ def cmd_spaces(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
 def cmd_create_content_type(
     commands: ConfluenceCommands, args: argparse.Namespace
 ) -> None:
-    """Create a non-page content item (whiteboard/database/embed/folder)."""
     content_type = args.content_type
     space_key = args.space or os.getenv("CONFLUENCE_SPACE_KEY")
     if not space_key:
         print("Error: --space required or set CONFLUENCE_SPACE_KEY", file=sys.stderr)
         sys.exit(1)
-    # Resolve space key to ID
     space_info = commands.client.get_space_by_key(space_key)
     if not space_info.get("results"):
         print(f"Space '{space_key}' not found", file=sys.stderr)
@@ -1084,8 +953,6 @@ def cmd_create_content_type(
 
 
 def cmd_search(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
-    """Search Confluence pages"""
-    # Validate arguments
     if not args.query.strip():
         print("Error: Search query cannot be empty", file=sys.stderr)
         sys.exit(1)
@@ -1133,11 +1000,6 @@ def cmd_search(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
-# =============================================================================
-# Page management + structural ADF operations
-# =============================================================================
-
-
 def cmd_move(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
     result = commands.move_page(args.page_id, args.parent)
     print(f"Moved page {result['page_id']} to parent {result['new_parent_id']}")
@@ -1179,7 +1041,6 @@ def cmd_upload_folder(commands: ConfluenceCommands, args: argparse.Namespace) ->
 
 
 def cmd_structural_op(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
-    """Generic handler for structural ADF operations."""
     import json
 
     from .confluence_client import structural_ops as sops
@@ -1187,12 +1048,10 @@ def cmd_structural_op(commands: ConfluenceCommands, args: argparse.Namespace) ->
     page_id = extract_page_id(args.page_id)
     client = commands.client
 
-    # Fetch current ADF
     page = client.get_page(page_id, body_format="atlas_doc_format")
     adf_value = page.get("body", {}).get("atlas_doc_format", {}).get("value", "")
     adf = json.loads(adf_value) if isinstance(adf_value, str) else adf_value
 
-    # Apply operation
     op = args.command
     if op == "add-table-row":
         values = [v.strip() for v in args.values.split(",")]
@@ -1241,7 +1100,6 @@ def cmd_structural_op(commands: ConfluenceCommands, args: argparse.Namespace) ->
         adf = sops.add_expand(adf, args.title, args.body)
     elif op == "add-rule":
         adf = sops.add_rule(adf)
-    # Update page
     new_value = json.dumps(adf, ensure_ascii=False)
     title = page.get("title", "")
     version = page.get("version", {}).get("number", 1)
@@ -1254,8 +1112,6 @@ def cmd_structural_op(commands: ConfluenceCommands, args: argparse.Namespace) ->
         body_representation="atlas_doc_format",
     )
 
-    # Always refresh the local cache (.adf.json / .md / metadata.json) so the
-    # on-disk copy never drifts from what was just published.
     if isinstance(updated_page, dict):
         updated_page.setdefault("id", page_id)
         updated_page.setdefault("title", title)
@@ -1271,8 +1127,6 @@ def cmd_structural_op(commands: ConfluenceCommands, args: argparse.Namespace) ->
 def _content_type_handler(
     content_type: str,
 ) -> Callable[[ConfluenceCommands, argparse.Namespace], None]:
-    """Return a handler that sets content_type on args then delegates."""
-
     def handler(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
         args.content_type = content_type
         cmd_create_content_type(commands, args)
@@ -1281,7 +1135,6 @@ def _content_type_handler(
 
 
 def main() -> None:
-    """Main CLI entry point"""
     parser = argparse.ArgumentParser(
         description="Confluence Wiki CLI - Retrieve and edit wiki pages",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1294,7 +1147,6 @@ Examples:
         """,
     )
 
-    # Global argument for storage location
     parser.add_argument(
         "-o",
         "--output-dir",
@@ -1303,7 +1155,6 @@ Examples:
 
     subparsers = parser.add_subparsers(dest="command", help="Command to execute")
 
-    # Retrieve command
     retrieve_parser = subparsers.add_parser("retrieve", help="Retrieve a wiki page")
     retrieve_parser.add_argument("page_id", help="Page ID or full Confluence URL")
     retrieve_parser.add_argument(
@@ -1324,7 +1175,6 @@ Examples:
         help="Emit a {type, data} JSON envelope on stdout (agent-friendly)",
     )
 
-    # Sync command
     sync_parser = subparsers.add_parser("sync", help="Sync local page with remote")
     sync_parser.add_argument(
         "page_id", nargs="?", help="Page ID or full Confluence URL"
@@ -1333,7 +1183,6 @@ Examples:
         "--all", action="store_true", help="Sync all locally cached pages"
     )
 
-    # List command
     list_parser = subparsers.add_parser("list", help="List all locally stored pages")
     list_parser.add_argument(
         "--json",
@@ -1341,7 +1190,6 @@ Examples:
         help="Emit a {type, data} JSON envelope on stdout (agent-friendly)",
     )
 
-    # Info command
     info_parser = subparsers.add_parser("info", help="Show page information")
     info_parser.add_argument("page_id", help="Page ID or full Confluence URL")
     info_parser.add_argument(
@@ -1350,8 +1198,6 @@ Examples:
         help="Emit a {type, data} JSON envelope on stdout (agent-friendly)",
     )
 
-    # Delete command
-    # Delete from Confluence command
     delete_confluence_parser = subparsers.add_parser(
         "delete-from-confluence", help="Move a page, whiteboard, database, folder or embed to the trash"
     )
@@ -1362,10 +1208,8 @@ Examples:
         "--yes", "-y", action="store_true", help="Skip confirmation prompt"
     )
 
-    # Storage command
     subparsers.add_parser("storage", help="Show storage information")
 
-    # Search command
     search_parser = subparsers.add_parser(
         "search", help="Search Confluence pages by keyword"
     )
@@ -1384,7 +1228,6 @@ Examples:
         "--json", action="store_true", help="Output JSON format instead of table"
     )
 
-    # Unified create command
     create_parser = subparsers.add_parser(
         "create", help="Create page from file (auto-detects format)"
     )
@@ -1404,7 +1247,6 @@ Examples:
     )
     create_parser.add_argument("--json", action="store_true", help="Print a page_saved JSON envelope")
 
-    # Unified update command
     update_parser = subparsers.add_parser(
         "update", help="Update page from file (auto-detects format)"
     )
@@ -1427,7 +1269,6 @@ Examples:
     )
     update_parser.add_argument("--json", action="store_true", help="Print a page_saved JSON envelope")
 
-    # Restrict command
     restrict_parser = subparsers.add_parser(
         "restrict",
         help="Set or clear page-level read restriction",
@@ -1455,7 +1296,6 @@ Examples:
         help="Remove all restrictions and restore space-default access",
     )
 
-    # Attach command
     attach_parser = subparsers.add_parser(
         "attach", help="Upload file(s) as attachments to a page"
     )
@@ -1468,13 +1308,11 @@ Examples:
     )
     attach_parser.add_argument("--comment", help="Version comment for the attachment")
 
-    # Versions command
     versions_parser = subparsers.add_parser(
         "versions", help="List page version history"
     )
     versions_parser.add_argument("page_id", help="Page ID or full Confluence URL")
 
-    # Get-version command
     get_version_parser = subparsers.add_parser(
         "get-version", help="Retrieve a specific historical version of a page"
     )
@@ -1495,7 +1333,6 @@ Examples:
     remove_label_parser.add_argument("page_id", help="Page ID or URL")
     remove_label_parser.add_argument("labels", nargs="+", help="Label name(s) to remove")
 
-    # ---- Comments ----
 
     comments_parser = subparsers.add_parser(
         "comments", help="List footer comments on a page"
@@ -1511,7 +1348,6 @@ Examples:
     add_comment_parser.add_argument("page_id", help="Page ID or URL")
     add_comment_parser.add_argument("text", help="Comment text (markdown)")
 
-    # ---- Spaces ----
 
     find_user_parser = subparsers.add_parser("find-user", help="Look up people by name (accountId for mentions)")
     find_user_parser.add_argument("query", help="Full or partial name")
@@ -1521,7 +1357,6 @@ Examples:
     spaces_parser = subparsers.add_parser("spaces", help="List Confluence spaces")
     spaces_parser.add_argument("-l", "--limit", type=int, default=25, help="Max spaces")
 
-    # ---- Non-page content types ----
 
     for ct, ct_help in [
         ("create-whiteboard", "Create a whiteboard"),
@@ -1541,7 +1376,6 @@ Examples:
                 help="Template key (e.g. kanban-board, flow-chart)",
             )
 
-    # ---- Page management commands ----
 
     move_parser = subparsers.add_parser("move", help="Move page to new parent")
     move_parser.add_argument("page_id", help="Page ID to move")
@@ -1571,7 +1405,6 @@ Examples:
         "-f", "--force", action="store_true", help="Skip conflict prompts"
     )
 
-    # ---- Structural ADF operations ----
 
     atr_parser = subparsers.add_parser("add-table-row", help="Add row to table in page")
     atr_parser.add_argument("page_id", help="Page ID")
@@ -1652,7 +1485,6 @@ Examples:
     ae_parser.add_argument("title", help="Expand title")
     ae_parser.add_argument("body", help="Body text")
 
-    # ---- Additional structural ops ----
 
     rule_parser = subparsers.add_parser("add-rule", help="Add horizontal rule")
     rule_parser.add_argument("page_id")
@@ -1663,13 +1495,11 @@ Examples:
         parser.print_help()
         sys.exit(1)
 
-    # Load credentials and initialize
     from .shared.auth import load_credentials
 
     creds = load_credentials()
     client = ConfluenceClient.from_credentials(creds)
 
-    # Resolve storage path
     storage_dir = resolve_storage_path(args.output_dir, "confluence/pages")
     try:
         storage = PageStorage(storage_dir=storage_dir)
@@ -1680,13 +1510,10 @@ Examples:
         )
         sys.exit(1)
 
-    # In --json mode, suppress progress so stdout contains exactly the
-    # envelope; progress messages would corrupt JSON parsers.
     json_mode = getattr(args, "json", False)
     progress = None if json_mode else print
     commands = ConfluenceCommands(client, storage=storage, progress=progress)
 
-    # Execute command
     command_handlers = {
         "retrieve": cmd_retrieve,
         "sync": cmd_sync,
@@ -1701,7 +1528,6 @@ Examples:
         "get-version": cmd_get_version,
         "restrict": cmd_restrict,
         "attach": cmd_attach,
-        # Labels, comments, spaces
         "labels": cmd_labels,
         "add-label": cmd_add_label,
         "remove-label": cmd_remove_label,
@@ -1709,17 +1535,14 @@ Examples:
         "add-comment": cmd_add_comment,
         "spaces": cmd_spaces,
         "find-user": cmd_find_user,
-        # Non-page content creation
         "create-whiteboard": _content_type_handler("whiteboard"),
         "create-database": _content_type_handler("database"),
         "create-embed": _content_type_handler("embed"),
         "create-folder": _content_type_handler("folder"),
-        # Page management
         "move": cmd_move,
         "rename": cmd_rename,
         "diff": cmd_diff,
         "upload-folder": cmd_upload_folder,
-        # Structural ADF operations
         "add-table-row": cmd_structural_op,
         "add-list-item": cmd_structural_op,
         "insert-section": cmd_structural_op,
@@ -1727,7 +1550,6 @@ Examples:
         "add-panel": cmd_structural_op,
         "append-to-code": cmd_structural_op,
         "add-expand": cmd_structural_op,
-        # Additional structural ops
         "add-rule": cmd_structural_op,
     }
 
@@ -1737,7 +1559,3 @@ Examples:
     else:
         parser.print_help()
         sys.exit(1)
-
-
-if __name__ == "__main__":
-    main()

@@ -1,26 +1,16 @@
-"""Upload local images referenced in Markdown and point the references at them.
-
-``![alt](./chart.png)`` naming a local file becomes an attachment of the page
-and ``![alt](chart.png)<!-- adf-media: {...} -->``. A reference already
-followed by an ``adf-media`` marker is an existing attachment (that is how
-retrieve writes them) and is left alone, as is a URL.
-
-Callers must refuse to save the page when any result is not ``uploaded``:
-saving anyway would publish a broken image.
-"""
-
 from __future__ import annotations
 
 import json
 import logging
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 logger = logging.getLogger(__name__)
 
 IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".bmp"})
-BLOCKING_STATUSES = frozenset({"not_found", "failed", "not_image"})
+ImageUploadStatus = Literal["uploaded", "not_found", "not_image", "failed"]
+BLOCKING_STATUSES: frozenset[ImageUploadStatus] = frozenset({"not_found", "failed", "not_image"})
 
 _REF_RE = re.compile(
     r"!\[(?P<alt>(?:[^\]\\]|\\.)*)\]\((?P<ref><(?:[^>\\]|\\.)*>|[^)\n]+?)\)"
@@ -29,7 +19,6 @@ _REF_RE = re.compile(
 
 
 def find_local_images(markdown: str, base_dir: Path | None = None) -> list[dict[str, Any]]:
-    """Image references in *markdown* that name local files (exists or not)."""
     images = []
     for m in _REF_RE.finditer(markdown):
         ref = m.group("ref").strip()
@@ -60,11 +49,6 @@ def upload_images_and_rewrite(
     markdown: str,
     base_dir: Path | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
-    """Upload every local image and rewrite its reference to the attachment.
-
-    Returns the rewritten markdown and one result per reference, with
-    ``status`` uploaded, not_found, not_image or failed.
-    """
     images = find_local_images(markdown, base_dir)
     results: list[dict[str, Any]] = []
     replacements: list[tuple[int, int, str]] = []
@@ -78,7 +62,7 @@ def upload_images_and_rewrite(
         filename = Path(img["resolved_path"]).name
         try:
             uploaded = client.upload_attachment(page_id, img["resolved_path"])
-        except Exception as e:  # noqa: BLE001 - reported to the caller, which aborts
+        except Exception as e:
             logger.error(f"Failed to upload {filename}: {e}")
             results.append({**img, "status": "failed", "error": str(e)})
             continue

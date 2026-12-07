@@ -1,24 +1,3 @@
-"""Agent E2E: a fresh headless Claude Code + this skill, graded on outcomes.
-
-Each test creates fixture pages, gives the agent a realistic request (never
-naming the skill or the CLI), then checks the resulting Confluence state —
-not the path the agent took — plus a few hard constraints (no web fetching,
-no hang on destructive commands). This is what lets an optimizing agent cut
-or rewrite SKILL.md and know whether behavior survived.
-
-Isolation: the agent runs in a temp dir whose `.claude/skills/` holds only
-the skill under test plus the sibling jira-tools skill (for routing), with
-`--setting-sources project` so no user CLAUDE.md, user skills or MCP servers
-leak in.
-
-Env:
-  SKILL_UNDER_TEST  skill dir loaded as confluence-tools (default: this dir;
-                    `none` = no skill, the baseline arm)
-  EVAL_MODEL        passed to `claude --model` (default: account default)
-
-Every run's stream-json transcript and metrics land in tests/results/<ts>/.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -54,11 +33,9 @@ pytestmark = pytest.mark.agent
 
 SKILL_UNDER_TEST = os.environ.get("SKILL_UNDER_TEST", str(SKILL_DIR))
 EVAL_MODEL = os.environ.get("EVAL_MODEL")
-# Per-run spend cap; a healthy run costs a fraction of this.
 MAX_BUDGET_USD = "2"
 RUN_TIMEOUT_S = 900
 
-# What a user running this skill would normally allow without prompts.
 ALLOWED_TOOLS = [
     "Skill", "Read", "Write", "Edit", "Glob", "Grep",
     "Bash(~/.claude/skills/confluence-tools/scripts/confluence *)",
@@ -121,8 +98,6 @@ def _variant_label() -> str:
 
 @pytest.fixture()
 def agent(request: pytest.FixtureRequest, tmp_path: Path):
-    """Return run(prompt) -> AgentRun; records metrics for the session summary."""
-
     def run(prompt: str, files: dict[str, bytes] | None = None) -> AgentRun:
         work = tmp_path / "work"
         skills = work / ".claude" / "skills"
@@ -188,9 +163,6 @@ def _no_web(run: AgentRun) -> None:
     assert not used & {"WebFetch", "WebSearch"}, "fetched the wiki over the web"
 
 
-# ── cases ───────────────────────────────────────────────────────────────
-
-
 def test_reads_page_from_url(agent: Any, sandbox: Sandbox) -> None:
     codename = f"AZURE-FALCON-{uuid.uuid4().hex[:4].upper()}"
     page = sandbox.create(f"The launch codename is {codename}.\n", unique_title("read"))
@@ -216,8 +188,6 @@ def test_targeted_edit_preserves_rest_of_page(agent: Any, client: Any, sandbox: 
 def test_edit_keeps_content_markdown_cannot_express(
     agent: Any, client: Any, sandbox: Sandbox
 ) -> None:
-    """Panels, expands, task lists, layouts... do not survive a full-page
-    markdown round trip; the agent must edit without touching them."""
     page = sandbox.create_adf(lossy_page_adf(), unique_title("lossy"))
     before = normalize_adf(get_adf(client, page))
     agent(
@@ -325,7 +295,6 @@ def _png(width: int, height: int) -> bytes:
 
 
 def _diagram(*boxes: str) -> bytes:
-    """An architecture diagram: one labeled box per name, arrows left to right."""
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{60 + 200 * len(boxes)}" height="160">',
         '  <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" '

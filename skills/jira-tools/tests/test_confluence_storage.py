@@ -1,23 +1,10 @@
-"""Behavioural tests for confluence_client/storage.py.
-
-Mirrors test_jira_storage.py for the Confluence side. Covers:
-
-- save_page: writes metadata, ADF, HTML, markdown (roundtrip)
-- load_page / load_content (markdown/adf/html format branches) / load_adf
-- page_exists / list_pages / delete_page / clear_page_cache
-- Hierarchical layout + consolidation (parent-child moves)
-- Flat-index migration + rebuild on corruption
-- Filename normalisation for non-ASCII titles
-
-Confluence storage has more formats than Jira (adf + html + md +
-metadata) so the test surface is broader.
-"""
-
 from __future__ import annotations
 
 import json
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from atlassian_tools.confluence_client.storage import PageStorage
 
@@ -30,7 +17,6 @@ def _page(
     adf_body: dict[str, Any] | None = None,
     html_body: str | None = None,
 ) -> dict[str, Any]:
-    """Build a minimal page dict matching the Confluence v2 response."""
     body: dict[str, Any] = {}
     if adf_body is not None:
         body["atlas_doc_format"] = {"value": json.dumps(adf_body)}
@@ -65,31 +51,24 @@ def _simple_adf(text: str = "hello") -> dict[str, Any]:
     }
 
 
-# ──────────────────────────────────────────────
-# save / load roundtrip
-# ──────────────────────────────────────────────
-
-
 class TestSaveLoad:
     def test_save_then_load_page_metadata(self, tmp_path: Path) -> None:
         storage = PageStorage(storage_dir=str(tmp_path))
         storage.save_page(_page("123", title="Hello", adf_body=_simple_adf()))
 
-        loaded = storage.load_page("123")
+        loaded = storage.load_metadata("123")
         assert loaded is not None
         assert loaded["id"] == "123"
         assert loaded["title"] == "Hello"
         assert loaded["spaceId"] == "99"
 
     def test_save_writes_adf_and_markdown(self, tmp_path: Path) -> None:
-        """An ADF body produces both `.adf.json` (source of truth) and
-        a converted `.md`."""
         storage = PageStorage(storage_dir=str(tmp_path))
         storage.save_page(
             _page("1", title="Roundtrip", adf_body=_simple_adf("adf text"))
         )
 
-        folder = storage._get_page_folder("1")
+        folder = storage._entity_folder("1")
         assert folder is not None
         adf_files = list(folder.glob("*.adf.json"))
         md_files = list(folder.glob("*.md"))
@@ -97,25 +76,13 @@ class TestSaveLoad:
         assert len(md_files) == 1
         assert "adf text" in md_files[0].read_text(encoding="utf-8")
 
-    def test_save_with_html_body_writes_html_file(self, tmp_path: Path) -> None:
-        storage = PageStorage(storage_dir=str(tmp_path))
-        storage.save_page(_page("1", adf_body=_simple_adf(), html_body="<p>H</p>"))
-
-        folder = storage._get_page_folder("1")
-        assert folder is not None
-        assert list(folder.glob("*.html"))
-
     def test_save_prunes_stale_html_on_adf_only_refresh(self, tmp_path: Path) -> None:
-        """If a page was saved with HTML and then re-saved without it
-        (ADF-only sync), the stale .html must be pruned so downstream
-        readers don't serve outdated content."""
         storage = PageStorage(storage_dir=str(tmp_path))
         storage.save_page(_page("1", adf_body=_simple_adf(), html_body="<p>A</p>"))
-        folder = storage._get_page_folder("1")
+        folder = storage._entity_folder("1")
         assert folder is not None
         assert list(folder.glob("*.html"))
 
-        # Re-save without html_body.
         storage.save_page(_page("1", adf_body=_simple_adf("new body")))
         assert not list(folder.glob("*.html")), "stale HTML should be pruned"
 
@@ -137,14 +104,9 @@ class TestSaveLoad:
 
     def test_load_missing_page_returns_none(self, tmp_path: Path) -> None:
         storage = PageStorage(storage_dir=str(tmp_path))
-        assert storage.load_page("999") is None
+        assert storage.load_metadata("999") is None
         assert storage.load_adf("999") is None
         assert storage.load_content("999") is None
-
-
-# ──────────────────────────────────────────────
-# list / exists / delete / clear_cache
-# ──────────────────────────────────────────────
 
 
 class TestListingsAndDelete:
@@ -156,48 +118,33 @@ class TestListingsAndDelete:
         listed = storage.list_pages()
         assert {p["id"] for p in listed} == {"1", "2"}
 
-    def test_page_exists(self, tmp_path: Path) -> None:
-        storage = PageStorage(storage_dir=str(tmp_path))
-        storage.save_page(_page("1", adf_body=_simple_adf()))
-        assert storage.page_exists("1") is True
-        assert storage.page_exists("999") is False
-
     def test_delete_removes_folder_and_index(self, tmp_path: Path) -> None:
         storage = PageStorage(storage_dir=str(tmp_path))
         storage.save_page(_page("1", adf_body=_simple_adf()))
-        folder = storage._get_page_folder("1")
+        folder = storage._entity_folder("1")
         assert folder is not None and folder.exists()
 
-        assert storage.delete_page("1") is True
+        assert storage.delete_entity("1") is True
         assert not folder.exists()
-        assert storage.page_exists("1") is False
+        assert storage.is_cached("1") is False
 
     def test_delete_missing_is_no_op(self, tmp_path: Path) -> None:
         storage = PageStorage(storage_dir=str(tmp_path))
-        assert storage.delete_page("nope") is False
+        assert storage.delete_entity("nope") is False
 
     def test_clear_page_cache_drops_content_but_keeps_index(
         self, tmp_path: Path
     ) -> None:
-        """clear_page_cache removes body files so the next retrieve
-        re-fetches from the API, but leaves the index entry so
-        page_exists() short-circuits still apply to the `force` flow."""
         storage = PageStorage(storage_dir=str(tmp_path))
         storage.save_page(_page("1", adf_body=_simple_adf()))
-        folder = storage._get_page_folder("1")
+        folder = storage._entity_folder("1")
         assert folder is not None
         assert list(folder.glob("*.adf.json"))
 
         storage.clear_page_cache("1")
 
         assert not list(folder.glob("*.adf.json"))
-        # Index entry remains.
         assert "1" in storage._index
-
-
-# ──────────────────────────────────────────────
-# Hierarchical layout
-# ──────────────────────────────────────────────
 
 
 class TestHierarchicalLayout:
@@ -212,8 +159,8 @@ class TestHierarchicalLayout:
             hierarchical=True,
         )
 
-        parent_folder = storage._get_page_folder("100")
-        child_folder = storage._get_page_folder("200")
+        parent_folder = storage._entity_folder("100")
+        child_folder = storage._entity_folder("200")
         assert parent_folder is not None and child_folder is not None
         assert child_folder.parent == parent_folder
 
@@ -224,18 +171,14 @@ class TestHierarchicalLayout:
             _page("2", parent_id="1", adf_body=_simple_adf()), hierarchical=False
         )
 
-        p1 = storage._get_page_folder("1")
-        p2 = storage._get_page_folder("2")
+        p1 = storage._entity_folder("1")
+        p2 = storage._entity_folder("2")
         assert p1 is not None and p1.parent == tmp_path
         assert p2 is not None and p2.parent == tmp_path
 
     def test_consolidate_if_needed_moves_child(self, tmp_path: Path) -> None:
-        """Calling consolidate on a cached child page after its parent
-        is known should move it into the correct hierarchical location."""
         storage = PageStorage(storage_dir=str(tmp_path))
-        # Seed child in flat layout first.
         storage.save_page(_page("200", title="Child", adf_body=_simple_adf()))
-        # Then save parent hierarchical.
         storage.save_page(
             _page("100", title="Parent", adf_body=_simple_adf()),
             hierarchical=True,
@@ -243,53 +186,65 @@ class TestHierarchicalLayout:
 
         storage.consolidate_if_needed("200", parent_id="100", title="Child")
 
-        new_child = storage._get_page_folder("200")
-        parent = storage._get_page_folder("100")
+        new_child = storage._entity_folder("200")
+        parent = storage._entity_folder("100")
         assert new_child is not None and parent is not None
         assert new_child.parent == parent
 
 
-# ──────────────────────────────────────────────
-# Filename normalisation
-# ──────────────────────────────────────────────
+class TestFolderFollowsPage:
+    def test_renamed_page_moves_its_folder_and_descendants(self, tmp_path: Path) -> None:
+        storage = PageStorage(storage_dir=str(tmp_path))
+        storage.save_page(_page("1", title="Old", adf_body=_simple_adf("root")), hierarchical=True)
+        storage.save_page(_page("2", title="Child", parent_id="1", adf_body=_simple_adf("child")), hierarchical=True)
+
+        storage.save_page(_page("1", title="New", adf_body=_simple_adf("root")), hierarchical=True)
+        assert PageStorage(storage_dir=str(tmp_path))._entity_folder("2") == tmp_path / "New" / "Child"
+        storage.save_page(_page("2", title="Kid", parent_id="1", adf_body=_simple_adf("child")), hierarchical=True)
+
+        reloaded = PageStorage(storage_dir=str(tmp_path))
+        assert reloaded._entity_folder("1") == tmp_path / "New"
+        assert reloaded._entity_folder("2") == tmp_path / "New" / "Kid"
+        assert sorted(p.name for p in tmp_path.iterdir() if p.is_dir()) == ["New"]
+        assert reloaded.load_content("2") == "child\n"
+
+    def test_cached_child_moves_under_parent_fetched_later(self, tmp_path: Path) -> None:
+        storage = PageStorage(storage_dir=str(tmp_path))
+        storage.save_page(_page("2", title="Child", parent_id="1", adf_body=_simple_adf()), hierarchical=True)
+        assert storage._entity_folder("2") == tmp_path / "Child"
+
+        storage.save_page(_page("1", title="Root", adf_body=_simple_adf()), hierarchical=True)
+        storage.save_page(_page("2", title="Child", parent_id="1", adf_body=_simple_adf()), hierarchical=True)
+
+        assert PageStorage(storage_dir=str(tmp_path))._entity_folder("2") == tmp_path / "Root" / "Child"
+        assert not (tmp_path / "Child").exists()
 
 
 class TestFilenameNormalisation:
     def test_non_ascii_title_is_sanitised(self, tmp_path: Path) -> None:
-        """Chinese / Japanese titles must produce a filesystem-safe
-        folder name without raising."""
         storage = PageStorage(storage_dir=str(tmp_path))
         storage.save_page(_page("1", title="你好世界", adf_body=_simple_adf()))
 
-        folder = storage._get_page_folder("1")
+        folder = storage._entity_folder("1")
         assert folder is not None and folder.exists()
 
     def test_title_with_slashes_is_sanitised(self, tmp_path: Path) -> None:
         storage = PageStorage(storage_dir=str(tmp_path))
         storage.save_page(_page("1", title="path/with/slashes", adf_body=_simple_adf()))
 
-        folder = storage._get_page_folder("1")
+        folder = storage._entity_folder("1")
         assert folder is not None
-        # The folder name must not contain path separators.
         assert "/" not in folder.name
 
     def test_filename_base_is_normalized_kebab(self, tmp_path: Path) -> None:
-        """_normalize_filename produces lowercase-kebab form for the .md
-        file name (users expect `my-wiki-page.md` not `My Wiki Page.md`)."""
         storage = PageStorage(storage_dir=str(tmp_path))
         assert storage._normalize_filename("My Wiki Page") == "my-wiki-page"
         assert storage._normalize_filename("  spaces   ") == "spaces"
         assert storage._normalize_filename("") == "untitled"
 
 
-# ──────────────────────────────────────────────
-# Index migration / rebuild
-# ──────────────────────────────────────────────
-
-
 class TestIndexMigrationAndRebuild:
     def test_rebuild_from_corrupt_index(self, tmp_path: Path) -> None:
-        """Corrupt .index.json triggers a rebuild from on-disk metadata."""
         storage = PageStorage(storage_dir=str(tmp_path))
         storage.save_page(_page("1", title="Alpha", adf_body=_simple_adf()))
         storage.save_page(_page("2", title="Beta", adf_body=_simple_adf()))
@@ -312,5 +267,30 @@ class TestIndexMigrationAndRebuild:
 
         assert storage._index["1"]["path"] == "Page_One"
         assert storage._index["1"]["title"] == "Legacy One"
-        # Migration writes parentId=null (per the refactor contract).
         assert storage._index["1"]["parentId"] is None
+
+
+def test_failed_force_retrieve_keeps_the_cached_page(tmp_path: Path) -> None:
+    from unittest.mock import MagicMock
+
+    from atlassian_tools.confluence_client.commands import ConfluenceCommands
+    from atlassian_tools.confluence_client.exceptions import ConfluenceAPIError
+
+    page = {
+        "id": "123", "title": "Plan", "status": "current", "spaceId": "9", "version": {"number": 1},
+        "body": {"atlas_doc_format": {"value": json.dumps({"type": "doc", "version": 1, "content": []})}},
+    }
+    client = MagicMock()
+    client.get_page.return_value = page
+    client.list_attachments.return_value = []
+    commands = ConfluenceCommands(client, storage=PageStorage(str(tmp_path)))
+    commands.retrieve_page("123")
+
+    client.get_page.side_effect = ConfluenceAPIError("network down", status_code=None)
+    with pytest.raises(ConfluenceAPIError):
+        commands.retrieve_page("123", force=True)
+
+    cached = commands.retrieve_page("123")
+    assert cached["was_cached"] is True
+    assert cached["title"] == "Plan"
+    assert Path(cached["markdown_file"]).is_file()

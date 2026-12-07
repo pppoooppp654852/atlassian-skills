@@ -1,27 +1,13 @@
-"""Offline contract: what SKILL.md tells the agent must match the real CLI.
-
-Runs in a few seconds with no credentials. It catches the failure mode that
-hurts agents most: a documented command or flag that the CLI rejects (the
-agent then burns turns on argparse errors, or worse, a command silently runs
-with defaults).
-
-What counts as "documented":
-- every `scripts/confluence ...` line inside a fenced code block;
-- every inline code span that starts with a subcommand followed by a
-  positional value (e.g. `add-table-row 123 "a,b"`), treated as a runnable
-  example; spans with <placeholders> or [optional] parts are synopses and are
-  only checked for flag names.
-"""
-
 from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import io
+import json
 import re
 import shlex
 import subprocess
-import tomllib
 from pathlib import Path
 
 import pytest
@@ -30,14 +16,12 @@ from conftest import SCRIPTS, SKILL_DIR, WRAPPER
 
 DOCS = [SKILL_DIR / "SKILL.md", *sorted((SKILL_DIR / "references").glob("*.md"))]
 
-# CLI subcommands intentionally absent from the agent-facing docs.
 UNDOCUMENTED: dict[str, str] = {}
 CLI_MARKER = "scripts/confluence"
 
 FENCE_RE = re.compile(r"^(`{3,})[^\n]*\n(.*?)^\1[ \t]*$", re.M | re.S)
 SPAN_RE = re.compile(r"(?<!`)`([^`\n]+)`(?!`)")
 FLAG_RE = re.compile(r"(?<![\w-])(--?[A-Za-z][\w-]*)")
-# `<page_id>` / `[--flag]` / `[<x>]` mark a synopsis, not a runnable example.
 SYNOPSIS_RE = re.compile(r"<[\w ,.|-]+>|\[\s*[-<]")
 
 
@@ -51,7 +35,6 @@ def _frontmatter(text: str) -> tuple[dict, str]:
 
 
 def _get_parser() -> argparse.ArgumentParser:
-    """Build the real CLI parser by running main() up to parse_args()."""
     from atlassian_tools import confluence_cli
 
     class _Built(Exception):
@@ -60,17 +43,17 @@ def _get_parser() -> argparse.ArgumentParser:
     captured: dict[str, argparse.ArgumentParser] = {}
     original = argparse.ArgumentParser.parse_args
 
-    def grab(self, *args, **kwargs):  # noqa: ANN001
+    def grab(self, *args, **kwargs):
         captured["parser"] = self
         raise _Built
 
-    argparse.ArgumentParser.parse_args = grab  # type: ignore[method-assign]
+    argparse.ArgumentParser.parse_args = grab
     try:
         confluence_cli.main()
     except _Built:
         pass
     finally:
-        argparse.ArgumentParser.parse_args = original  # type: ignore[method-assign]
+        argparse.ArgumentParser.parse_args = original
     return captured["parser"]
 
 
@@ -85,7 +68,6 @@ def _strip_fences(text: str) -> str:
 
 
 def _code_block_commands() -> list[tuple[str, str]]:
-    """(doc name, argv string after `confluence`) for fenced-block commands."""
     found = []
     for doc in DOCS:
         for _, block in FENCE_RE.findall(_read(doc)):
@@ -94,7 +76,7 @@ def _code_block_commands() -> list[tuple[str, str]]:
                     continue
                 tail = line.split(CLI_MARKER, 1)[1]
                 tail = re.split(r"\s(?:\||&&|;|#|2>|>)", tail)[0].strip()
-                if not re.search(r"<[^>]+>", tail):  # <placeholder> = template
+                if not re.search(r"<[^>]+>", tail):
                     found.append((doc.name, tail))
     return found
 
@@ -116,11 +98,6 @@ def _inline_examples() -> list[tuple[str, str]]:
 
 
 def _synopsis_flags() -> list[tuple[str, str, str]]:
-    """(doc, subcommand, flag) for flags written on a command's synopsis line.
-
-    A synopsis line starts with **subcommand** or is a table row whose first
-    cell is `subcommand`.
-    """
     found = []
     head_re = re.compile(r"^\s*(?:\*\*([a-z][\w-]*)\*\*|\|\s*`([a-z][\w-]*)`\s*\|)")
     for doc in DOCS:
@@ -138,11 +115,10 @@ def _synopsis_flags() -> list[tuple[str, str, str]]:
 
 
 def _mentioned_subcommands() -> set[str]:
-    """Subcommands named in a code block, an inline code span, or **bold**."""
     names = set()
     for _, tail in _code_block_commands():
         tokens = shlex.split(tail)
-        if tokens[:1] == ["-o"]:  # global storage flag precedes the subcommand
+        if tokens[:1] == ["-o"]:
             tokens = tokens[2:]
         if tokens:
             names.add(tokens[0])
@@ -157,7 +133,6 @@ def _mentioned_subcommands() -> set[str]:
 
 
 def _parse(argv: list[str]) -> str | None:
-    """None if argparse accepts argv, else argparse's error message."""
     err = io.StringIO()
     try:
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
@@ -166,9 +141,6 @@ def _parse(argv: list[str]) -> str | None:
         if exc.code not in (0, None):
             return err.getvalue().strip().splitlines()[-1]
     return None
-
-
-# ── frontmatter & size ──────────────────────────────────────────────────
 
 
 def test_frontmatter_follows_agent_skills_spec() -> None:
@@ -181,15 +153,11 @@ def test_frontmatter_follows_agent_skills_spec() -> None:
 
 
 def test_body_under_500_lines() -> None:
-    """Anthropic's skill authoring guidance: keep the SKILL.md body < 500 lines;
-    move detail to references/ (loaded only when needed)."""
     _, body = _frontmatter(_read(SKILL_DIR / "SKILL.md"))
     assert len(body.splitlines()) < 500
 
 
 def test_reference_links_resolve_one_level_deep() -> None:
-    """Every reference file must be linked from SKILL.md itself; references
-    may point at each other but not at files SKILL.md doesn't link."""
     text = _read(SKILL_DIR / "SKILL.md")
     linked = set(re.findall(r"\]\(references/([^)#\s]+)", text))
     for name in linked:
@@ -201,8 +169,6 @@ def test_reference_links_resolve_one_level_deep() -> None:
 
 
 def test_documented_invocations_match_allowed_tools() -> None:
-    """Commands the skill teaches must match its own Bash allow pattern,
-    otherwise every call triggers a permission prompt."""
     meta, _ = _frontmatter(_read(SKILL_DIR / "SKILL.md"))
     patterns = [
         re.escape(t[5:-1]).replace(r"\*", ".*")
@@ -215,9 +181,6 @@ def test_documented_invocations_match_allowed_tools() -> None:
                 line = line.strip()
                 if CLI_MARKER in line:
                     assert any(re.fullmatch(p, line) for p in patterns), line
-
-
-# ── command surface ─────────────────────────────────────────────────────
 
 
 def test_every_cli_subcommand_is_documented_or_excluded() -> None:
@@ -246,23 +209,32 @@ def test_documented_flag_exists(doc: str, cmd: str, flag: str) -> None:
     assert flag in options, f"{doc}: `{cmd}` has no {flag} (has {sorted(options)})"
 
 
-# ── the build the agent actually runs ───────────────────────────────────
-
-
 def test_wrapper_runs_the_cli() -> None:
-    """The documented entry point is executable and reaches the CLI."""
     out = subprocess.run(
         [str(WRAPPER), "--help"], capture_output=True, text=True, timeout=180, check=True
     ).stdout
     assert "retrieve" in out and "update" in out
 
 
-def test_uvx_build_matches_source_version() -> None:
-    """uvx caches a wheel per version: if this fails, agents run stale code.
-    Bump `version` in scripts/pyproject.toml (or rebuild with --no-cache)."""
-    source = tomllib.loads(_read(SCRIPTS / "pyproject.toml"))["project"]["version"]
-    out = subprocess.run(
-        ["uvx", "--from", str(SCRIPTS), "atlassian-tools", "--version"],
+BUILT_SOURCES = (
+    "import hashlib, json, pathlib, atlassian_tools as m; root = pathlib.Path(m.__file__).parent; "
+    "print(json.dumps({p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() "
+    "for p in sorted(root.rglob('*.py'))}))"
+)
+
+
+def test_uvx_build_runs_the_current_source() -> None:
+    root = SCRIPTS / "src" / "atlassian_tools"
+    source = {
+        p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted(root.rglob("*.py"))
+    }
+    built = json.loads(subprocess.run(
+        ["uvx", "--from", str(SCRIPTS), "python", "-c", BUILT_SOURCES],
         capture_output=True, text=True, timeout=120, check=True,
-    ).stdout.strip()
-    assert out == source
+    ).stdout)
+    stale = sorted(k for k in source.keys() | built.keys() if source.get(k) != built.get(k))
+    assert not stale, (
+        f"uvx runs an old build of {stale}: bump `version` in {SCRIPTS / 'pyproject.toml'} "
+        "so every cached build is replaced"
+    )

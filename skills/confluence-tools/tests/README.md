@@ -4,7 +4,7 @@ Three layers. Run from the skill directory (`~/.claude/skills/confluence-tools`)
 
 | Layer | What it proves | Cost | Command |
 | --- | --- | --- | --- |
-| contract (`test_contract.py`) | Every command/flag the docs teach is accepted by the real CLI; every CLI subcommand is documented; the `scripts/confluence` wrapper runs it; frontmatter and size follow the Agent Skills spec; the uvx build agents run is current | offline, ~2 s | `uvx --with requests --with pyyaml --with markdown-it-py pytest` |
+| contract (`test_contract.py`) | Every command/flag the docs teach is accepted by the real CLI; every CLI subcommand is documented; the `scripts/confluence` wrapper runs it; frontmatter and size follow the Agent Skills spec; the uvx build agents run holds the current source (a source change needs a version bump) | offline, ~2 s | `uvx --with requests --with pyyaml --with markdown-it-py pytest` |
 | live (`test_cli_live.py`) | The documented workflows (create, retrieve, update, replace-section, images, SVG diagram round trips and conflicts, every rich node type, table layouts, inline comment anchors, edit conflicts, version rollback, search, structural ops, labels, comments, people, rename/move, delete of pages and other content) work against real Confluence and are lossless | ~3 min, needs `ATLASSIAN_*` + `CONFLUENCE_SPACE_KEY` | `... pytest -m live` |
 | agent (`test_agent_e2e.py`) | A fresh Claude Code with only this skill completes real requests; graded on the resulting page state | ~$0.05 per run on Sonnet, less on Haiku; 12 cases take ~5 min | `EVAL_MODEL=sonnet ... pytest -m agent` |
 

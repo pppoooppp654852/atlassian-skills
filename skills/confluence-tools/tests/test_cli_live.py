@@ -1,14 +1,3 @@
-"""Live: the workflows SKILL.md teaches, run as the agent runs them.
-
-Every call goes through the `scripts/confluence` wrapper (the cached build
-agents actually execute), against pages created under a temporary parent in
-the runner's personal space and deleted afterwards.
-
-Known CLI bugs are `xfail(strict=True)`: the suite stays green, and the test
-turns red (XPASS) once the bug is fixed, as a reminder to drop the marker and
-update SKILL.md.
-"""
-
 from __future__ import annotations
 
 import json
@@ -64,9 +53,6 @@ def rich_page(sandbox: Sandbox) -> str:
     return sandbox.create(RICH_MD, unique_title("rich"))
 
 
-# ── create / retrieve ───────────────────────────────────────────────────
-
-
 def test_create_converts_every_documented_marker(client: Any, rich_page: str) -> None:
     adf = get_adf(client, rich_page)
     assert any(
@@ -106,9 +92,6 @@ def test_retrieve_unknown_page_returns_error_envelope(tmp_path: Path) -> None:
     assert _envelope(res) == {"type": "error", "data": {"kind": "not_found", "page_id": "1"}}
 
 
-# ── update workflow ─────────────────────────────────────────────────────
-
-
 def test_panel_marker_creates_native_panel(client: Any, sandbox: Sandbox) -> None:
     page = sandbox.create(PANEL_MD, unique_title("panel"))
     panels = nodes_of(get_adf(client, page), "panel")
@@ -119,7 +102,6 @@ def test_panel_marker_creates_native_panel(client: Any, sandbox: Sandbox) -> Non
 def test_full_update_preserves_node(
     client: Any, tmp_path: Path, sandbox: Sandbox, node: str
 ) -> None:
-    """Retrieve -> update with no edits leaves the page exactly as stored."""
     adf = {"type": "doc", "version": 1, "content": [RICH_NODES[node]]}
     page = sandbox.create_adf(adf, unique_title(node))
     before = normalize_adf(get_adf(client, page))
@@ -131,7 +113,6 @@ def test_full_update_preserves_node(
 def test_replace_section_preserves_rich_nodes_elsewhere(
     client: Any, tmp_path: Path, sandbox: Sandbox
 ) -> None:
-    """replace-section touches only the edited section."""
     page = sandbox.create_adf(lossy_page_adf(), unique_title("lossy"))
     before = normalize_adf(get_adf(client, page))
     _ok(run_cli(
@@ -145,9 +126,7 @@ def test_replace_section_preserves_rich_nodes_elsewhere(
 def test_update_keeps_each_table_layout(
     client: Any, tmp_path: Path, sandbox: Sandbox
 ) -> None:
-    """Tables of different widths keep their own layout; a plain update
-    changes neither them nor the page width."""
-    row = RICH_NODES["mergedCells"]["content"][1]  # a plain two-cell row
+    row = RICH_NODES["mergedCells"]["content"][1]
 
     def table(layout: str) -> dict[str, Any]:
         return {"type": "table", "attrs": {"layout": layout}, "content": [row]}
@@ -162,7 +141,6 @@ def test_update_keeps_each_table_layout(
 
 
 def test_noop_update_is_lossless(client: Any, tmp_path: Path, rich_page: str) -> None:
-    """retrieve -> update --file with no edits must not change the page."""
     before = normalize_adf(get_adf(client, rich_page))
     md = _retrieve_md(tmp_path, rich_page)
     _ok(run_cli(tmp_path, "update", rich_page, "--file", str(md)))
@@ -203,9 +181,6 @@ def test_replace_section_leaves_other_sections_untouched(
 
 
 def _png(width: int, height: int, noise: bool = False) -> bytes:
-    """An RGB PNG of the given size, built without Pillow. Solid color unless
-    `noise`, which does not compress: about 3 bytes per pixel."""
-
     def chunk(tag: bytes, data: bytes) -> bytes:
         body = tag + data
         return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
@@ -229,8 +204,6 @@ def _attachments(client: Any, page_id: str) -> list[dict[str, Any]]:
 
 
 def _page_with_image(sandbox: Sandbox, tmp_path: Path, png: bytes) -> str:
-    """SKILL.md: create the page, then `update` it with `![alt](./img.png)`.
-    The path is relative to the markdown file, not the CLI's cwd."""
     page = sandbox.create("Intro.\n", unique_title("image"))
     (tmp_path / "chart.png").write_bytes(png)
     md = tmp_path / "page.md"
@@ -242,11 +215,10 @@ def _page_with_image(sandbox: Sandbox, tmp_path: Path, png: bytes) -> str:
 def test_update_uploads_local_image_shown_at_natural_size(
     client: Any, tmp_path: Path, sandbox: Sandbox
 ) -> None:
-    width, height = 640, 360  # narrower than the page column: shown at natural size
+    width, height = 640, 360
     png = _png(width, height)
     page = _page_with_image(sandbox, tmp_path, png)
 
-    # Uploaded: the file is now the page's only attachment, with the same bytes.
     attachments = _attachments(client, page)
     assert [a["title"] for a in attachments] == ["chart.png"]
     att = attachments[0]
@@ -258,8 +230,6 @@ def test_update_uploads_local_image_shown_at_natural_size(
     assert res.status_code == 200, res.status_code
     assert res.content == png
 
-    # Embedded at its own size: one image block on that attachment, carrying
-    # the file's pixel dimensions and no scaling (no width also means natural).
     (block,) = nodes_of(get_adf(client, page), "mediaSingle")
     media = block["content"][0]["attrs"]
     assert (media["type"], media["id"], media["alt"]) == ("file", file_id, "Release chart")
@@ -267,9 +237,6 @@ def test_update_uploads_local_image_shown_at_natural_size(
     assert block["attrs"].get("widthType", "pixel") == "pixel"
     assert block["attrs"].get("width", width) == width
 
-    # Visible: the rendered page has an <img> showing that attachment. (Its
-    # src is the browser URL, which answers 401 to API tokens; the bytes were
-    # checked through the REST download link above.)
     view = client._request(
         "GET", f"https://{DOMAIN}/wiki/rest/api/content/{page}",
         params={"expand": "body.view"},
@@ -282,8 +249,6 @@ def test_update_uploads_local_image_shown_at_natural_size(
 def test_oversize_image_stops_update_before_saving(
     client: Any, tmp_path: Path, sandbox: Sandbox
 ) -> None:
-    """The site rejects attachments over 1 MB (HTTP 413). Saving the page
-    anyway would publish a broken image, so the CLI must stop first."""
     page = sandbox.create("Intro.\n", unique_title("big image"))
     version = get_version(client, page)
     big = _png(640, 640, noise=True)
@@ -300,8 +265,6 @@ def test_oversize_image_stops_update_before_saving(
 def test_update_from_retrieve_keeps_existing_image(
     client: Any, tmp_path: Path, sandbox: Sandbox
 ) -> None:
-    """Retrieved markdown names the attachment, not a local file: editing the
-    text around it must keep the image as is and upload nothing."""
     page = _page_with_image(sandbox, tmp_path, _png(640, 360))
     before = normalize_adf(get_adf(client, page))
     files = [a["extensions"]["fileId"] for a in _attachments(client, page)]
@@ -332,9 +295,6 @@ def test_replace_section_uploads_local_image(
     )
 
 
-# ── SVG diagrams: retrieve writes them, update publishes edits ──────────
-
-
 def _svg(label: str, width: int = 360, height: int = 140) -> bytes:
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
@@ -347,7 +307,6 @@ def _svg(label: str, width: int = 360, height: int = 140) -> bytes:
 
 
 def _download(client: Any, page_id: str, title: str) -> tuple[bytes, dict[str, Any]]:
-    """The latest bytes of attachment `title` and its v1 object."""
     (att,) = [a for a in _attachments(client, page_id) if a["title"] == title]
     return client.download_attachment(page_id, att["id"]), att
 
@@ -361,7 +320,6 @@ def _version_of(client: Any, page_id: str, title: str) -> int:
 
 
 def _page_with_svg(client: Any, sandbox: Sandbox, tmp_path: Path, extra: str = "") -> str:
-    """SKILL.md: a new diagram is a new image, `![alt](./flow.svg)`."""
     (tmp_path / "flow.svg").write_bytes(_svg("Billing"))
     draft = tmp_path / "draft.md"
     draft.write_text(
@@ -391,14 +349,11 @@ def test_retrieve_saves_each_svg_next_to_the_markdown(
     assert svg.read_bytes() == _svg("Billing")
     text = md.read_text(encoding="utf-8")
     assert "![Flow](attachments/flow.svg)<!-- adf-media:" in text
-    # Raster images stay attachments only: nothing to edit locally.
     assert "![Chart](attachment)<!-- adf-media:" in text
     assert sorted(p.name for p in svg.parent.iterdir()) == ["flow.svg"]
 
 
 def test_svg_round_trip(client: Any, tmp_path: Path, sandbox: Sandbox) -> None:
-    """Edit the local SVG, update, and the page shows exactly those bytes;
-    retrieve again and the local file is the published one."""
     page = _page_with_svg(client, sandbox, tmp_path)
     storage = tmp_path / "cache"
     md, svg = _retrieve_svg(storage, page)
@@ -408,19 +363,16 @@ def test_svg_round_trip(client: Any, tmp_path: Path, sandbox: Sandbox) -> None:
 
     env = _envelope(run_cli(storage, "update", page, "--file", str(md), "--json"))
 
-    # Changes shows the diagram edit and nothing else.
     assert env["data"]["changes"].splitlines() == [
         "",
         "attachments/flow.svg:",
         '-  <text x="90" y="76" text-anchor="middle" font-family="sans-serif">Billing</text>',
         '+  <text x="90" y="76" text-anchor="middle" font-family="sans-serif">Payments</text>',
     ]
-    # Published: a new version of the same attachment, byte for byte.
     data, att = _download(client, page, "flow.svg")
     assert data == edited
     assert _version_of(client, page, "flow.svg") == 2
     assert len(_attachments(client, page)) == 1
-    # Shown: the page's image is that version.
     file_id = att["extensions"]["fileId"]
     (block,) = nodes_of(get_adf(client, page), "mediaSingle")
     assert block["content"][0]["attrs"]["id"] == file_id
@@ -431,8 +383,6 @@ def test_svg_round_trip(client: Any, tmp_path: Path, sandbox: Sandbox) -> None:
     assert f'data-media-id="{file_id}"' in img and "flow.svg?version=2" in img
     assert get_version(client, page) == page_version + 1
 
-    # Back: a fresh retrieve writes the published bytes; a no-op update
-    # uploads nothing and changes nothing.
     md, svg = _retrieve_svg(tmp_path / "fresh", page)
     assert svg.read_bytes() == edited
     env = _envelope(run_cli(tmp_path / "fresh", "update", page, "--file", str(md), "--json"))
@@ -463,8 +413,6 @@ def test_text_edit_leaves_svg_alone(client: Any, tmp_path: Path, sandbox: Sandbo
 
 
 def test_svg_replaced_elsewhere_stops_update(client: Any, tmp_path: Path, sandbox: Sandbox) -> None:
-    """Someone uploads a new version of the diagram after our retrieve: our
-    edit must not overwrite theirs, and nothing may be saved."""
     page = _page_with_svg(client, sandbox, tmp_path)
     md, svg = _retrieve_svg(tmp_path / "cache", page)
     theirs = tmp_path / "theirs.svg"
@@ -486,8 +434,6 @@ def test_svg_replaced_elsewhere_stops_update(client: Any, tmp_path: Path, sandbo
 def test_svg_edit_merges_with_someone_elses_text_edit(
     client: Any, tmp_path: Path, sandbox: Sandbox
 ) -> None:
-    """Our diagram and a line next to it change; someone else edits another
-    line meanwhile. All three edits land."""
     page = _page_with_svg(client, sandbox, tmp_path)
     md, svg = _retrieve_svg(tmp_path / "cache", page)
     _edit_elsewhere(client, page, "Intro.", "Intro, edited elsewhere.")
@@ -502,7 +448,6 @@ def test_svg_edit_merges_with_someone_elses_text_edit(
 
 
 def test_empty_heading_round_trips(client: Any, tmp_path: Path, sandbox: Sandbox) -> None:
-    """An empty heading retrieves as a bare `##`, which used to hang update."""
     adf = {"type": "doc", "version": 1, "content": [
         {"type": "paragraph", "content": [{"type": "text", "text": "Body."}]},
         {"type": "heading", "attrs": {"level": 2}},
@@ -516,12 +461,7 @@ def test_empty_heading_round_trips(client: Any, tmp_path: Path, sandbox: Sandbox
     assert normalize_adf(get_adf(client, page)) == before
 
 
-# ── inline comments, concurrent edits, history ──────────────────────────
-
-
 def _add_inline_comment(client: Any, page_id: str, text: str) -> str:
-    """Comment on `text` (once on the page) as a reviewer would; returns the
-    anchor id the page body now carries."""
     res = client._request(
         "POST", f"https://{DOMAIN}/wiki/api/v2/inline-comments",
         json={
@@ -538,7 +478,6 @@ def _add_inline_comment(client: Any, page_id: str, text: str) -> str:
 
 
 def _edit_elsewhere(client: Any, page_id: str, old: str, new: str) -> None:
-    """Someone else saves the page after our retrieve."""
     page = client.get_page(page_id, body_format="atlas_doc_format")
     adf = page["body"]["atlas_doc_format"]["value"]
     assert old in adf
@@ -551,8 +490,6 @@ def _edit_elsewhere(client: Any, page_id: str, old: str, new: str) -> None:
 def test_inline_comment_anchor_survives_update_and_replace_section(
     client: Any, tmp_path: Path, rich_page: str
 ) -> None:
-    """SKILL.md promises comment anchors are kept. A lost anchor leaves the
-    reviewer's comment pointing at nothing, with no error."""
     marker = _add_inline_comment(client, rich_page, "Alice")
     before = split_sections(normalize_adf(get_adf(client, rich_page)))[""]
     assert marker in json.dumps(before)
@@ -584,8 +521,6 @@ def test_conflict_merges_edits_to_different_lines(
 def test_conflict_on_same_line_stops_without_overwriting(
     client: Any, tmp_path: Path, rich_page: str
 ) -> None:
-    """With no terminal the CLI cannot ask, so it must stop, keep the other
-    person's edit, and say so through the exit code."""
     md = _retrieve_md(tmp_path, rich_page)
     _edit_elsewhere(client, rich_page, "Owner: Alice", "Owner: Carol")
     version = get_version(client, rich_page)
@@ -599,8 +534,6 @@ def test_conflict_on_same_line_stops_without_overwriting(
 def test_get_version_markdown_rolls_page_back(
     client: Any, tmp_path: Path, rich_page: str
 ) -> None:
-    """The rollback commands/references teaches: get-version, then update
-    the page with that version's markdown."""
     original = normalize_adf(get_adf(client, rich_page))
     old_version = get_version(client, rich_page)
     md = _retrieve_md(tmp_path, rich_page)
@@ -618,8 +551,6 @@ def test_get_version_markdown_rolls_page_back(
 def test_missing_image_stops_update_before_saving(
     client: Any, tmp_path: Path, sandbox: Sandbox
 ) -> None:
-    """A path that doesn't resolve (relative to the Markdown file) would publish
-    a broken image; the CLI must stop instead."""
     page = sandbox.create("Intro.\n", unique_title("missing image"))
     version = get_version(client, page)
     md = tmp_path / "page.md"
@@ -658,9 +589,6 @@ def test_content_reduction_guard_blocks_destructive_update(
     assert get_version(client, rich_page) == version
 
 
-# ── structural ops, labels, comments, tree ──────────────────────────────
-
-
 def test_structural_ops_documented_in_skill(client: Any, tmp_path: Path, rich_page: str) -> None:
     rows = len(nodes_of(get_adf(client, rich_page), "tableRow"))
     _ok(run_cli(tmp_path, "add-table-row", rich_page, "three-phase,rollout"))
@@ -689,13 +617,9 @@ def test_rename_and_move(client: Any, tmp_path: Path, sandbox: Sandbox, rich_pag
     assert str(page["parentId"]) == rich_page
 
 
-# ── delete safety ───────────────────────────────────────────────────────
-
-
 def test_delete_without_yes_never_blocks_or_deletes(
     client: Any, tmp_path: Path, rich_page: str
 ) -> None:
-    """Agents run without a TTY: the prompt must fail fast, not hang."""
     run_cli(tmp_path, "delete-from-confluence", rich_page, timeout=60)
     assert get_version(client, rich_page) >= 1
 
@@ -721,9 +645,6 @@ def test_find_user_returns_account_ids(client: Any, tmp_path: Path) -> None:
     me = client._request("GET", f"https://{DOMAIN}/wiki/rest/api/user/current")
     env = _envelope(run_cli(tmp_path, "find-user", me["displayName"], "--json"))
     assert me["accountId"] in {u["account_id"] for u in env["data"]["users"]}
-
-
-# ── search (the documented way to find a page by title) ─────────────────
 
 
 def test_search_finds_page_by_exact_title(tmp_path: Path) -> None:

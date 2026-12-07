@@ -1,17 +1,3 @@
-"""SVG images as local files the agent can read and edit.
-
-``retrieve`` saves every SVG image a page shows under ``attachments/`` next to
-its Markdown and points the image reference there::
-
-    ![Flow](attachments/flow.svg)<!-- adf-media: {...} -->
-
-The marker still decides what the page shows, so the converter stays lossless;
-the visible path only says where the file is. ``update`` uploads an SVG that
-was edited since the retrieve as a new version of the same attachment.
-Confluence shows the latest version of an attachment by its name, so the
-marker needs only its size cleared, which Confluence then reads from the file.
-"""
-
 from __future__ import annotations
 
 import difflib
@@ -20,9 +6,11 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from .converter_adf import _dest, _json
+
+SvgUploadStatus = Literal["uploaded", "unchanged", "conflict", "failed"]
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +27,6 @@ def sha256(data: bytes) -> str:
 
 
 def _undest(ref: str) -> str:
-    """The path a link destination written by ``_dest`` names."""
     ref = ref.strip()
     if ref.startswith("<"):
         ref = ref[1:-1]
@@ -57,7 +44,6 @@ def _is_svg(att: dict[str, Any]) -> bool:
 
 
 def shown_file_ids(adf: dict[str, Any]) -> set[str]:
-    """Media ids of the attachments the page shows as images."""
     ids: set[str] = set()
 
     def walk(node: Any) -> None:
@@ -78,7 +64,6 @@ def shown_file_ids(adf: dict[str, Any]) -> set[str]:
 
 
 def fetch(client: Any, page_id: str, adf: dict[str, Any]) -> dict[str, tuple[str, bytes]]:
-    """Download the SVG images the page shows: ``{file_id: (title, bytes)}``."""
     ids = shown_file_ids(adf)
     if not ids:
         return {}
@@ -91,7 +76,6 @@ def fetch(client: Any, page_id: str, adf: dict[str, Any]) -> dict[str, tuple[str
 
 
 def localize(markdown: str, refs: dict[str, str]) -> str:
-    """Point ``![alt](attachment)`` of each media id in *refs* at its file."""
     if not refs:
         return markdown
 
@@ -112,11 +96,6 @@ def localize(markdown: str, refs: dict[str, str]) -> str:
 
 
 def find_edited(markdown: str, base_dir: Path, recorded: dict[str, dict[str, str]]) -> list[dict[str, Any]]:
-    """SVG files retrieve wrote that differ from what it wrote.
-
-    Only references whose path is the one retrieve recorded for that media id
-    count; anything else is left to the marker, as for other images.
-    """
     edited: dict[str, dict[str, Any]] = {}
     for m in _MARKER_RE.finditer(markdown):
         ref = _undest(m.group("ref"))
@@ -137,13 +116,6 @@ def find_edited(markdown: str, base_dir: Path, recorded: dict[str, dict[str, str
 
 
 def upload_edited(client: Any, page_id: str, edited: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Upload each edited SVG as a new version of its attachment.
-
-    Each result has ``status``: ``uploaded`` (with ``new_id`` and the old and
-    new text), ``unchanged`` (same bytes as the attachment), ``conflict`` (the
-    attachment was replaced or removed since the retrieve: nothing of the
-    batch is uploaded) or ``failed``.
-    """
     current = {(a.get("extensions") or {}).get("fileId"): a for a in client.list_attachments(page_id)}
     conflicts = [e for e in edited if e["file_id"] not in current]
     if conflicts:
@@ -160,21 +132,20 @@ def upload_edited(client: Any, page_id: str, edited: list[dict[str, Any]]) -> li
             continue
         try:
             up = client.upload_attachment(page_id, e["resolved_path"], filename=att["title"])
-        except Exception as exc:  # noqa: BLE001 - reported to the caller, which aborts
+        except Exception as exc:
             results.append({**e, "status": "failed", "error": str(exc)})
             continue
-        results.append({**e, "status": "uploaded", "new_id": up.get("fileId", ""), "old_data": old})
+        if not up.get("fileId"):
+            results.append({**e, "status": "failed", "error": "upload returned no file id"})
+            continue
+        results.append({**e, "status": "uploaded", "new_id": up["fileId"], "old_data": old})
     return results
 
 
 def apply_uploads(markdown: str, uploads: list[dict[str, Any]]) -> str:
-    """Point the markers of uploaded SVGs at the new version and clear their
-    size, so Confluence reads it from the new file. A display width equal to
-    the old natural width (shown at natural size) is cleared too; a custom
-    width stays."""
     ids = {}
     for u in uploads:
-        if u.get("status") == "uploaded" and u.get("new_id"):
+        if u["status"] == "uploaded":
             ids[u["file_id"]] = u["new_id"]
             ids[u["new_id"]] = u["new_id"]
     if not ids:
@@ -204,10 +175,9 @@ def apply_uploads(markdown: str, uploads: list[dict[str, Any]]) -> str:
 
 
 def diff_lines(uploads: list[dict[str, Any]]) -> list[str]:
-    """``path:`` and the unified diff of each uploaded SVG."""
     lines: list[str] = []
     for u in uploads:
-        if u.get("status") != "uploaded":
+        if u["status"] != "uploaded":
             continue
         old = u["old_data"].decode("utf-8", "replace").splitlines()
         new = u["data"].decode("utf-8", "replace").splitlines()

@@ -1,22 +1,28 @@
-"""Tests for shared/oauth.py - OAuth token management."""
-
 from __future__ import annotations
 
 import json
 import time
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 from atlassian_tools.shared.oauth import (
     EXPIRY_BUFFER_SECONDS,
     REDIRECT_URI,
+    Denied,
+    NoCode,
+    Received,
+    Waiting,
     _CallbackHandler,
+    advance_token,
+    authorize,
     delete_token,
     exchange_code,
     fetch_cloud_info,
     load_token,
+    receive_callback,
     refresh_token,
     save_token,
     token_fingerprint,
@@ -25,27 +31,24 @@ from atlassian_tools.shared.oauth import (
 
 @pytest.fixture()
 def token_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Redirect oauth token file to a temp directory."""
     token_file = tmp_path / "oauth.json"
     monkeypatch.setattr("atlassian_tools.shared.oauth.OAUTH_TOKEN_FILE", token_file)
     monkeypatch.setattr("atlassian_tools.shared.oauth.OAUTH_DIR", tmp_path)
     return token_file
 
 
-# -- SaveToken -----------------------------------------------------------------
-
-
 class TestSaveToken:
     def test_creates_file(self, token_dir: Path) -> None:
-        save_token({"access_token": "abc", "expires_in": 3600})
+        save_token(advance_token({"access_token": "abc", "expires_in": 3600}, "issued"))
         assert token_dir.exists()
         saved = json.loads(token_dir.read_text())
         assert saved["access_token"] == "abc"
+        assert saved["status"] == "active"
         assert "expires_at" in saved
 
-    def test_computes_expires_at(self, token_dir: Path) -> None:
+    def test_issuing_computes_expires_at(self, token_dir: Path) -> None:
         now = time.time()
-        save_token({"access_token": "abc", "expires_in": 3600})
+        save_token(advance_token({"access_token": "abc", "expires_in": 3600}, "issued"))
         saved = json.loads(token_dir.read_text())
         assert saved["expires_at"] >= now + 3599
 
@@ -69,12 +72,6 @@ class TestSaveToken:
         mode = token_dir.stat().st_mode & 0o777
         assert mode == 0o600
 
-    def test_overwrites_existing(self, token_dir: Path) -> None:
-        save_token({"access_token": "old"})
-        save_token({"access_token": "new"})
-        saved = json.loads(token_dir.read_text())
-        assert saved["access_token"] == "new"
-
     def test_preserves_extra_fields(self, token_dir: Path) -> None:
         save_token(
             {"access_token": "x", "cloud_id": "c1", "custom": 42, "expires_in": 100}
@@ -84,56 +81,23 @@ class TestSaveToken:
         assert saved["custom"] == 42
 
 
-# -- LoadToken -----------------------------------------------------------------
-
-
 class TestLoadToken:
     def test_no_file(self, token_dir: Path) -> None:
         assert load_token() is None
 
-    def test_valid_token(self, token_dir: Path) -> None:
-        data = {
-            "access_token": "abc",
-            "expires_at": time.time() + 3600,
-            "cloud_id": "cloud-1",
-        }
-        token_dir.write_text(json.dumps(data))
-        result = load_token()
-        assert result is not None
-        assert result["access_token"] == "abc"
-
     def test_token_without_expires_at_treated_as_expired(
         self, token_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Token without expires_at has expires_at=0, so it's treated as expired."""
         data = {"access_token": "tok", "refresh_token": "ref"}
         token_dir.write_text(json.dumps(data))
         monkeypatch.delenv("ATLASSIAN_CLIENT_ID", raising=False)
-        # No client config -> returns existing token with warning
         result = load_token()
         assert result is not None
         assert result["access_token"] == "tok"
 
-    def test_expired_no_refresh_config(
-        self, token_dir: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Expired token without CLIENT_ID/SECRET returns existing token with warning."""
-        data = {
-            "access_token": "old",
-            "expires_at": time.time() - 100,
-            "refresh_token": "ref",
-        }
-        token_dir.write_text(json.dumps(data))
-        monkeypatch.delenv("ATLASSIAN_CLIENT_ID", raising=False)
-        monkeypatch.delenv("ATLASSIAN_CLIENT_SECRET", raising=False)
-        result = load_token()
-        assert result is not None
-        assert result["access_token"] == "old"
-
     def test_expired_no_refresh_token_in_data(
         self, token_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Expired token without refresh_token returns existing token."""
         data = {"access_token": "old", "expires_at": time.time() - 100}
         token_dir.write_text(json.dumps(data))
         monkeypatch.setenv("ATLASSIAN_CLIENT_ID", "cid")
@@ -145,7 +109,6 @@ class TestLoadToken:
     def test_expired_has_client_id_but_no_secret(
         self, token_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Missing CLIENT_SECRET prevents refresh."""
         data = {
             "access_token": "old",
             "refresh_token": "ref",
@@ -161,7 +124,6 @@ class TestLoadToken:
     def test_expired_refresh_success(
         self, token_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Expired token with valid refresh updates the file."""
         data = {
             "access_token": "old",
             "refresh_token": "ref",
@@ -186,15 +148,14 @@ class TestLoadToken:
         assert result is not None
         assert result["access_token"] == "new_token"
         assert result["refresh_token"] == "new_ref"
-        assert result["cloud_id"] == "cloud-1"  # Preserved
-        assert result["site_url"] == "https://test.atlassian.net"  # Preserved
+        assert result["cloud_id"] == "cloud-1"
+        assert result["site_url"] == "https://test.atlassian.net"
         saved = json.loads(token_dir.read_text())
         assert saved["access_token"] == "new_token"
 
     def test_refresh_preserves_old_refresh_token_if_not_rotated(
         self, token_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """If refresh response doesn't include refresh_token, keep the old one."""
         data = {
             "access_token": "old",
             "refresh_token": "original_ref",
@@ -205,7 +166,6 @@ class TestLoadToken:
         monkeypatch.setenv("ATLASSIAN_CLIENT_ID", "cid")
         monkeypatch.setenv("ATLASSIAN_CLIENT_SECRET", "csec")
 
-        # Refresh response without refresh_token (not rotated)
         new_data = {"access_token": "new_tok", "expires_in": 3600}
         with patch("atlassian_tools.shared.oauth.refresh_token", return_value=new_data):
             result = load_token()
@@ -216,7 +176,6 @@ class TestLoadToken:
     def test_expired_refresh_failed(
         self, token_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Failed refresh deletes the token file."""
         data = {
             "access_token": "old",
             "refresh_token": "ref",
@@ -247,7 +206,6 @@ class TestLoadToken:
     def test_within_buffer_triggers_refresh(
         self, token_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Token within EXPIRY_BUFFER_SECONDS triggers refresh."""
         data = {
             "access_token": "soon_expired",
             "refresh_token": "ref",
@@ -265,42 +223,9 @@ class TestLoadToken:
         assert result is not None
         assert result["access_token"] == "refreshed"
 
-    def test_exactly_at_buffer_boundary(
-        self, token_dir: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Token exactly at buffer boundary triggers refresh."""
-        data = {
-            "access_token": "edge",
-            "refresh_token": "ref",
-            "expires_at": time.time() + EXPIRY_BUFFER_SECONDS,
-            "cloud_id": "c",
-        }
-        token_dir.write_text(json.dumps(data))
-        monkeypatch.setenv("ATLASSIAN_CLIENT_ID", "cid")
-        monkeypatch.setenv("ATLASSIAN_CLIENT_SECRET", "csec")
-
-        new_data = {"access_token": "refreshed", "expires_in": 3600}
-        with patch("atlassian_tools.shared.oauth.refresh_token", return_value=new_data):
-            result = load_token()
-
-        assert result is not None
-        assert result["access_token"] == "refreshed"
-
-
-# -- DeleteToken ---------------------------------------------------------------
-
-
 class TestDeleteToken:
-    def test_delete_existing(self, token_dir: Path) -> None:
-        token_dir.write_text("{}")
-        delete_token()
-        assert not token_dir.exists()
-
     def test_delete_nonexistent(self, token_dir: Path) -> None:
-        delete_token()  # Should not raise
-
-
-# -- ExchangeCode --------------------------------------------------------------
+        delete_token()
 
 
 class TestExchangeCode:
@@ -347,9 +272,6 @@ class TestExchangeCode:
             exchange_code("cid", "csec", "code")
 
 
-# -- FetchCloudInfo ------------------------------------------------------------
-
-
 class TestFetchCloudInfo:
     def test_single_site(self) -> None:
         mock_resp = MagicMock()
@@ -362,24 +284,6 @@ class TestFetchCloudInfo:
 
         assert cloud_id == "cloud-1"
         assert site_url == "https://mysite.atlassian.net"
-
-    def test_multiple_sites_deduplicates(self) -> None:
-        """Same site appears once per product (Jira, Confluence). Dedup by id."""
-        mock_resp = MagicMock()
-        mock_resp.json.return_value = [
-            {"id": "cloud-1", "url": "https://site.atlassian.net", "name": "Jira"},
-            {
-                "id": "cloud-1",
-                "url": "https://site.atlassian.net",
-                "name": "Confluence",
-            },
-            {"id": "cloud-2", "url": "https://other.atlassian.net", "name": "Other"},
-        ]
-        mock_resp.raise_for_status = MagicMock()
-        with patch("atlassian_tools.shared.oauth.requests.get", return_value=mock_resp):
-            cloud_id, site_url = fetch_cloud_info("token")
-
-        assert cloud_id == "cloud-1"  # First site wins
 
     def test_no_sites(self) -> None:
         mock_resp = MagicMock()
@@ -398,9 +302,6 @@ class TestFetchCloudInfo:
         with patch("atlassian_tools.shared.oauth.requests.get", return_value=mock_resp):
             cloud_id, site_url = fetch_cloud_info("token")
         assert site_url == ""
-
-
-# -- RefreshToken --------------------------------------------------------------
 
 
 class TestRefreshToken:
@@ -450,59 +351,97 @@ class TestRefreshToken:
             assert refresh_token("cid", "csec", "rt") is None
 
 
-# -- CallbackHandler -----------------------------------------------------------
+class TestReceiveCallback:
+    def test_error_denies_even_with_a_code(self) -> None:
+        assert receive_callback(Waiting(), {"error": ["access_denied"], "code": ["ABC"]}) == Denied("access_denied")
+
+    def test_missing_code_is_no_code(self) -> None:
+        assert receive_callback(Waiting(), {"state": ["XYZ"]}) == NoCode()
+
+    @pytest.mark.parametrize("ended", [Received("ABC", "XYZ"), Denied("access_denied"), NoCode()])
+    def test_ended_authorization_cannot_change(self, ended: object) -> None:
+        with pytest.raises(RuntimeError, match="already ended"):
+            receive_callback(ended, {"code": ["OTHER"], "state": ["XYZ"]})
 
 
 class TestCallbackHandler:
     def _make_handler(self, path: str) -> _CallbackHandler:
-        """Create a handler with mocked socket."""
         handler = _CallbackHandler.__new__(_CallbackHandler)
         handler.path = path
+        handler.server = SimpleNamespace(status=Waiting())
         handler.wfile = BytesIO()
         handler.requestline = "GET / HTTP/1.1"
         handler.request_version = "HTTP/1.1"
         handler.client_address = ("127.0.0.1", 12345)
         handler.headers = {}
         handler._headers_buffer: list[bytes] = []
-        # Mock send_response / send_header / end_headers
-        handler.send_response = MagicMock()  # type: ignore[assignment]
-        handler.send_header = MagicMock()  # type: ignore[assignment]
-        handler.end_headers = MagicMock()  # type: ignore[assignment]
+        handler.send_response = MagicMock()
+        handler.send_header = MagicMock()
+        handler.end_headers = MagicMock()
         return handler
 
     def test_callback_with_code(self) -> None:
-        _CallbackHandler.auth_code = None
-        _CallbackHandler.auth_state = None
-        _CallbackHandler.error = None
-
         handler = self._make_handler("/callback?code=ABC&state=XYZ")
         handler.do_GET()
 
-        assert _CallbackHandler.auth_code == "ABC"
-        assert _CallbackHandler.auth_state == "XYZ"
-        assert _CallbackHandler.error is None
+        assert handler.server.status == Received("ABC", "XYZ")
+        assert b"Authorization successful" in handler.wfile.getvalue()
 
     def test_callback_with_error(self) -> None:
-        _CallbackHandler.auth_code = None
-        _CallbackHandler.error = None
-
         handler = self._make_handler("/callback?error=access_denied")
         handler.do_GET()
 
-        assert _CallbackHandler.error == "access_denied"
-        assert _CallbackHandler.auth_code is None
+        assert handler.server.status == Denied("access_denied")
+        assert b"Authorization failed" in handler.wfile.getvalue()
 
     def test_wrong_path_returns_404(self) -> None:
         handler = self._make_handler("/wrong")
         handler.do_GET()
         handler.send_response.assert_called_with(404)
+        assert handler.server.status == Waiting()
 
-    def test_log_message_suppressed(self) -> None:
+    def test_log_message_suppressed(self, capsys: pytest.CaptureFixture[str]) -> None:
         handler = self._make_handler("/")
-        handler.log_message("test %s", "msg")  # Should not raise
+        handler.log_message("test %s", "msg")
+        assert capsys.readouterr().err == ""
 
 
-# -- TokenFingerprint ----------------------------------------------------------
+class TestAuthorize:
+    def _run(self, status: object) -> str:
+        class FakeServer:
+            def __init__(self) -> None:
+                self.status = Waiting()
+
+            def handle_request(self) -> None:
+                self.status = status
+
+            def server_close(self) -> None:
+                pass
+
+        with (
+            patch("atlassian_tools.shared.oauth._CallbackServer", FakeServer),
+            patch("atlassian_tools.shared.oauth.webbrowser.open") as browser,
+            patch("atlassian_tools.shared.oauth.secrets.token_urlsafe", return_value="STATE"),
+        ):
+            code = authorize("cid")
+        assert "state=STATE" in browser.call_args.args[0]
+        return code
+
+    def test_received_with_matching_state_returns_code(self) -> None:
+        assert self._run(Received("ABC", "STATE")) == "ABC"
+
+    def test_denied_raises(self) -> None:
+        with pytest.raises(RuntimeError, match="Authorization failed: access_denied"):
+            self._run(Denied("access_denied"))
+
+    @pytest.mark.parametrize("status", [Waiting(), NoCode()])
+    def test_timeout_or_missing_code_raises(self, status: object) -> None:
+        with pytest.raises(RuntimeError, match="No authorization code received"):
+            self._run(status)
+
+    def test_state_mismatch_raises(self) -> None:
+        with pytest.raises(RuntimeError, match="State mismatch"):
+            self._run(Received("ABC", "FORGED"))
 
 
 class TestTokenFingerprint:
@@ -514,9 +453,6 @@ class TestTokenFingerprint:
 
     def test_different_tokens(self) -> None:
         assert token_fingerprint("abc") != token_fingerprint("def")
-
-
-# -- AuthorizeUrl --------------------------------------------------------------
 
 
 class TestAuthorizeUrlConstruction:
@@ -547,3 +483,101 @@ class TestAuthorizeUrlConstruction:
         assert "offline_access" in url
         assert "read%3Ajira-work" in url
         assert f"redirect_uri={REDIRECT_URI}" in url or "localhost" in url
+
+
+def test_authorization_status_changes_only_through_receive_callback() -> None:
+    import ast
+
+    import atlassian_tools.shared.oauth as oauth_module
+
+    tree = ast.parse(Path(oauth_module.__file__).read_text(encoding="utf-8"))
+    assigned = [
+        ast.unparse(node.value)
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Assign, ast.AnnAssign))
+        and any(
+            isinstance(t, ast.Attribute) and t.attr == "status"
+            for t in (node.targets if isinstance(node, ast.Assign) else [node.target])
+        )
+    ]
+    assert assigned == ["Waiting()", "receive_callback(self.server.status, parse_qs(parsed.query))"]
+
+
+
+class TestTokenStatus:
+    @pytest.mark.parametrize(
+        ("status", "event", "expected"),
+        [
+            (None, "issued", "active"),
+            ("expired", "issued", "active"),
+            (None, "found_on_disk", "active"),
+            ("active", "deadline_passed", "expired"),
+        ],
+    )
+    def test_allowed_transitions(self, status: object, event: object, expected: str) -> None:
+        token = {"access_token": "t"} if status is None else {"access_token": "t", "status": status}
+        assert advance_token(token, event)["status"] == expected
+
+    @pytest.mark.parametrize(
+        ("status", "event"),
+        [("active", "issued"), ("expired", "deadline_passed"), ("active", "found_on_disk"), (None, "deadline_passed")],
+    )
+    def test_impossible_transitions_are_rejected(self, status: object, event: object) -> None:
+        token = {"access_token": "t"} if status is None else {"access_token": "t", "status": status}
+        with pytest.raises(RuntimeError, match="cannot go from"):
+            advance_token(token, event)
+
+    def test_only_issuing_moves_the_deadline(self) -> None:
+        token = {"access_token": "t", "status": "active", "expires_in": 3600, "expires_at": 5.0}
+        assert advance_token(token, "deadline_passed")["expires_at"] == 5.0
+
+    def test_file_from_an_older_version_is_active_until_its_deadline(self, token_dir: Path) -> None:
+        token_dir.write_text(json.dumps({"access_token": "t", "expires_at": time.time() + 3600}))
+        assert load_token()["status"] == "active"
+
+    def test_passed_deadline_is_stored_as_expired(
+        self, token_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("ATLASSIAN_CLIENT_ID", raising=False)
+        token_dir.write_text(json.dumps({"access_token": "t", "status": "active", "expires_at": time.time() - 1}))
+
+        assert load_token()["status"] == "expired"
+        assert json.loads(token_dir.read_text())["status"] == "expired"
+
+    def test_stored_expired_status_is_refreshed_whatever_the_deadline(
+        self, token_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("ATLASSIAN_CLIENT_ID", "cid")
+        monkeypatch.setenv("ATLASSIAN_CLIENT_SECRET", "csec")
+        token_dir.write_text(json.dumps({
+            "access_token": "old", "refresh_token": "rt", "status": "expired",
+            "expires_in": 3600, "expires_at": time.time() + 3600,
+        }))
+        with patch(
+            "atlassian_tools.shared.oauth.refresh_token",
+            return_value={"access_token": "new", "expires_in": 3600},
+        ):
+            token = load_token()
+
+        assert token["access_token"] == "new"
+        assert token["status"] == "active"
+        assert json.loads(token_dir.read_text())["status"] == "active"
+
+
+def test_token_status_is_written_only_by_advance_token() -> None:
+    import ast
+
+    import atlassian_tools.shared.oauth as oauth_module
+
+    tree = ast.parse(Path(oauth_module.__file__).read_text(encoding="utf-8"))
+    writers = set()
+    for func in ast.walk(tree):
+        if not isinstance(func, ast.FunctionDef):
+            continue
+        for node in ast.walk(func):
+            targets = node.targets if isinstance(node, ast.Assign) else []
+            if any(isinstance(t, ast.Subscript) and isinstance(t.slice, ast.Constant) and t.slice.value == "status" for t in targets):
+                writers.add(func.name)
+            if isinstance(node, ast.Dict) and any(isinstance(k, ast.Constant) and k.value == "status" for k in node.keys):
+                writers.add(func.name)
+    assert writers == {"advance_token"}

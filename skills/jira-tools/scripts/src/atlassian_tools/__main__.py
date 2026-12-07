@@ -1,5 +1,3 @@
-"""Entry point for `uvx --from . atlassian-tools` or `python -m atlassian_tools`."""
-
 import sys
 
 
@@ -22,14 +20,12 @@ def main() -> None:
         sys.exit(0)
 
     if subcommand in ("--version", "-V"):
-        # Reports the version uvx/uv actually installed -- the quickest way to
-        # tell a stale cached build from a fresh one.
         from atlassian_tools import __version__
 
         print(__version__)
         sys.exit(0)
 
-    sys.argv = sys.argv[1:]  # Shift args so subcommand parsers see correct argv
+    sys.argv = sys.argv[1:]
 
     if subcommand == "confluence":
         from atlassian_tools.confluence_cli import main as confluence_main

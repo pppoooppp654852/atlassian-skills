@@ -1,5 +1,3 @@
-"""Tests for auth_cli.py - Auth subcommand."""
-
 from __future__ import annotations
 
 import json
@@ -13,7 +11,6 @@ from atlassian_tools.auth_cli import cmd_export, cmd_login, cmd_logout, cmd_stat
 
 @pytest.fixture()
 def token_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Redirect oauth token file to a temp directory."""
     token_file = tmp_path / "oauth.json"
     monkeypatch.setattr("atlassian_tools.shared.oauth.OAUTH_TOKEN_FILE", token_file)
     monkeypatch.setattr("atlassian_tools.shared.oauth.OAUTH_DIR", tmp_path)
@@ -22,21 +19,24 @@ def token_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture()
-def mock_args() -> type:
-    """Create a minimal args namespace."""
+def authorize_must_not_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("login must stop before opening the browser")
 
+    monkeypatch.setattr("atlassian_tools.auth_cli.authorize", fail)
+
+
+@pytest.fixture()
+def mock_args() -> type:
     class Args:
         json = False
 
     return Args
 
 
-# -- cmd_login -----------------------------------------------------------------
-
-
 class TestCmdLogin:
     def test_missing_client_id(
-        self, monkeypatch: pytest.MonkeyPatch, token_dir: Path
+        self, monkeypatch: pytest.MonkeyPatch, token_dir: Path, authorize_must_not_run: None
     ) -> None:
         monkeypatch.delenv("ATLASSIAN_CLIENT_ID", raising=False)
         monkeypatch.delenv("ATLASSIAN_CLIENT_SECRET", raising=False)
@@ -45,7 +45,7 @@ class TestCmdLogin:
             cmd_login(type("A", (), {})())
 
     def test_missing_client_secret(
-        self, monkeypatch: pytest.MonkeyPatch, token_dir: Path
+        self, monkeypatch: pytest.MonkeyPatch, token_dir: Path, authorize_must_not_run: None
     ) -> None:
         monkeypatch.setenv("ATLASSIAN_CLIENT_ID", "cid")
         monkeypatch.delenv("ATLASSIAN_CLIENT_SECRET", raising=False)
@@ -132,9 +132,6 @@ class TestCmdLogin:
             cmd_login(type("A", (), {})())
 
 
-# -- cmd_status ----------------------------------------------------------------
-
-
 class TestCmdStatus:
     def test_status_oauth(
         self,
@@ -197,7 +194,6 @@ class TestCmdStatus:
         token_dir: Path,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        """Expired token shows expired status."""
         monkeypatch.delenv("ATLASSIAN_CLIENT_ID", raising=False)
         data = {
             "access_token": "old",
@@ -210,9 +206,6 @@ class TestCmdStatus:
         cmd_status(type("A", (), {})())
         output = capsys.readouterr().out
         assert "expired" in output.lower() or "auto-refresh" in output.lower()
-
-
-# -- cmd_logout ----------------------------------------------------------------
 
 
 class TestCmdLogout:
@@ -231,9 +224,6 @@ class TestCmdLogout:
         cmd_logout(type("A", (), {})())
         output = capsys.readouterr().out
         assert "No OAuth token" in output
-
-
-# -- cmd_export ----------------------------------------------------------------
 
 
 class TestCmdExport:
