@@ -1,0 +1,26 @@
+# pytest + coverage configuration only -- package definition is in scripts/pyproject.toml
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "integration: e2e tests against live Atlassian Cloud (Confluence or Jira) -- requires env credentials",
+]
+
+[tool.coverage.run]
+source = ["atlassian_tools"]
+branch = false
+
+[tool.coverage.report]
+# Floor holds coverage steady at ~5pp below the current measurement so
+# routine refactors don't fail CI on day-to-day noise. Current run
+# reports ~68% (2026-04); cushion to 63% keeps the tripwire meaningful
+# without being flaky. Bump upward when a new test family lands that
+# moves the baseline by more than the cushion.
+fail_under = 63
+show_missing = true
+skip_covered = false
+exclude_lines = [
+    "pragma: no cover",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+    "if TYPE_CHECKING:",
+]

@@ -35,7 +35,7 @@ ln -s ~/dev/atlassian-skills/skills/jira-tools ~/.claude/skills/jira-tools
 ln -s ~/dev/atlassian-skills/skills/confluence-tools ~/.claude/skills/confluence-tools
 ```
 
-See each skill's `SKILL.md` for authentication and usage.
+`confluence-tools` runs the CLI that ships in `jira-tools`, so install both. Both need `ATLASSIAN_DOMAIN` (e.g. `your-site.atlassian.net`); see each skill's `SKILL.md` for authentication and usage.
 
 ## License
 

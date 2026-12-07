@@ -19,3 +19,4 @@ tests/results/
 .atlassian/
 storage/
 .env
+dist/
