@@ -477,7 +477,7 @@ class TestImageImprovements:
                 f"/content/{page_id}/property/content-appearance-published"
             )
             prop = client._request("GET", prop_url)
-            assert prop["value"]["contentWidth"] == "full-width"
+            assert prop["value"] == "full-width"
 
             retrieved = client.get_page(page_id, body_format="atlas_doc_format")
             retrieved_adf = json.loads(retrieved["body"]["atlas_doc_format"]["value"])

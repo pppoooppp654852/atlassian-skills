@@ -436,13 +436,18 @@ class ConfluenceClient(BaseAtlassianClient):
                 return str(item["id"])
         return None
 
-    def set_page_appearance(
-        self, page_id: str, width: str = "full-width"
-    ) -> dict[str, Any]:
-        url = (
-            f"https://{self.domain}/wiki/rest/api"
-            f"/content/{page_id}/property/content-appearance-published"
-        )
+    def _appearance_url(self, page_id: str) -> str:
+        return f"https://{self.domain}/wiki/rest/api/content/{page_id}/property/content-appearance-published"
+
+    def get_page_appearance(self, page_id: str) -> str | None:
+        try:
+            value = self._request("GET", self._appearance_url(page_id)).get("value")
+        except NotFoundError:
+            return None
+        return value if isinstance(value, str) else None
+
+    def set_page_appearance(self, page_id: str, width: str) -> dict[str, Any]:
+        url = self._appearance_url(page_id)
         try:
             existing = self._request("GET", url)
             version = existing.get("version", {}).get("number", 1)
@@ -451,7 +456,7 @@ class ConfluenceClient(BaseAtlassianClient):
                 url,
                 json={
                     "key": "content-appearance-published",
-                    "value": {"contentWidth": width},
+                    "value": width,
                     "version": {"number": version + 1},
                 },
             )
@@ -460,10 +465,7 @@ class ConfluenceClient(BaseAtlassianClient):
             return self._request(
                 "POST",
                 post_url,
-                json={
-                    "key": "content-appearance-published",
-                    "value": {"contentWidth": width},
-                },
+                json={"key": "content-appearance-published", "value": width},
             )
 
 

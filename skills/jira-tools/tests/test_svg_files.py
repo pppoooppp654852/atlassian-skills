@@ -114,6 +114,25 @@ class TestApplyUploads:
         (node,) = markdown_to_adf(out)["content"]
         assert node["content"][0]["attrs"]["alt"] == "Flow"
 
+    def test_natural_size_image_takes_the_new_width_up_to_the_column(self) -> None:
+        md = adf_to_markdown({"type": "doc", "version": 1, "content": [_image("old", "Flow")]})
+        for data, shown in [(_svg("x", 1080, 590), 760), (_svg("x", 500, 100), 500)]:
+            upload = {"status": "uploaded", "file_id": "old", "new_id": "new", "data": data}
+            assert self._meta(svg_files.apply_uploads(md, [upload], 760))["attrs"] == {
+                "layout": "center", "width": shown, "widthType": "pixel"}
+
+    def test_custom_display_width_wider_than_the_column_is_capped(self) -> None:
+        md = adf_to_markdown({"type": "doc", "version": 1, "content": [_image("old", "Flow", display=1000)]})
+        meta = self._meta(svg_files.apply_uploads(md, [{"status": "uploaded", "file_id": "old", "new_id": "new"}], 760))
+        assert meta["attrs"] == {"layout": "center", "width": 760, "widthType": "pixel"}
+
+    def test_percentage_width_is_left_alone(self) -> None:
+        image = _image("old", "Flow")
+        image["attrs"] = {"layout": "center", "width": 50, "widthType": "percentage"}
+        md = adf_to_markdown({"type": "doc", "version": 1, "content": [image]})
+        meta = self._meta(svg_files.apply_uploads(md, [{"status": "uploaded", "file_id": "old", "new_id": "new"}], 760))
+        assert meta["attrs"] == {"layout": "center", "width": 50, "widthType": "percentage"}
+
     def test_custom_display_width_is_kept(self) -> None:
         md = adf_to_markdown({"type": "doc", "version": 1, "content": [_image("old", "Flow", display=150)]})
         meta = self._meta(svg_files.apply_uploads(md, [{"status": "uploaded", "file_id": "old", "new_id": "new"}]))
@@ -151,6 +170,7 @@ class FakeConfluence:
         self.pages: dict[str, dict[str, Any]] = {}
         self.attachments: dict[str, dict[str, Any]] = {}
         self.uploads: list[str] = []
+        self.appearance: str | None = None
 
     def add_page(self, page_id: str, content: list[dict[str, Any]]) -> None:
         self.pages[page_id] = {"title": "SVG page", "version": 1, "adf": {"type": "doc", "version": 1, "content": content}}
@@ -204,6 +224,9 @@ class FakeConfluence:
         page["version"] += 1
         return {"id": page_id, "title": title or page["title"], "version": {"number": page["version"]}}
 
+    def get_page_appearance(self, page_id: str) -> str | None:
+        return self.appearance
+
     def set_page_appearance(self, page_id: str, width: str) -> None:
         pass
 
@@ -254,8 +277,8 @@ def _retrieve(commands: ConfluenceCommands) -> tuple[Path, list[str]]:
     return Path(result["markdown_file"]), result["svg_files"]
 
 
-def _update(commands: ConfluenceCommands, md: Path, capsys: pytest.CaptureFixture[str]) -> str:
-    args = argparse.Namespace(page_id=PAGE, file=str(md), title=None, message="m", width=None,
+def _update(commands: ConfluenceCommands, md: Path, capsys: pytest.CaptureFixture[str], width: str | None = None) -> str:
+    args = argparse.Namespace(page_id=PAGE, file=str(md), title=None, message="m", width=width,
                               force=False, json=True)
     confluence_cli.cmd_update(commands, args)
     return capsys.readouterr().out
@@ -346,6 +369,22 @@ class TestRoundTrip:
         _update(commands, md, capsys)
         (media,) = [n for n in _walk(fake.rendered()) if n.get("type") == "media"]
         assert (media["attrs"]["width"], media["attrs"]["height"]) == (400, 400)
+
+    @pytest.mark.parametrize(
+        ("appearance", "width", "shown"),
+        [(None, None, 760), ("fixed-width", None, 760), ("full-width", None, 1080), ("max", None, 1080),
+         ("fixed-width", "full", 1080), ("full-width", "narrow", 760)],
+    )
+    def test_svg_wider_than_the_page_column_is_shown_at_the_column_width(
+        self, site: Any, capsys: pytest.CaptureFixture[str], appearance: str | None, width: str | None, shown: int
+    ) -> None:
+        fake, commands = site
+        fake.appearance = appearance
+        md, (svg_path,) = _retrieve(commands)
+        Path(svg_path).write_bytes(_svg("Billing", 1080, 590))
+        _update(commands, md, capsys, width)
+        (node,) = [n for n in _walk(fake.pages[PAGE]["adf"]) if n.get("type") == "mediaSingle"]
+        assert node["attrs"] == {"layout": "center", "width": shown, "widthType": "pixel"}
 
     def test_svg_replaced_by_someone_else_stops_before_saving(
         self, site: Any, capsys: pytest.CaptureFixture[str]

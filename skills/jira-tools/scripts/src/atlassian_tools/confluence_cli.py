@@ -238,10 +238,14 @@ def cmd_storage(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
     )
 
 
+_APPEARANCE = {"full": "full-width", "narrow": "fixed-width", "default": "fixed-width"}
+
+
 def cmd_create(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
     from .confluence_client.image_upload import (
         BLOCKING_STATUSES,
         find_local_images,
+        line_length,
         upload_images_and_rewrite,
     )
 
@@ -286,7 +290,13 @@ def cmd_create(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
         )
         page_id = page["id"]
         if images:
-            content, results = upload_images_and_rewrite(client, page_id, content, base_dir=file_path.parent)
+            content, results = upload_images_and_rewrite(
+                client,
+                page_id,
+                content,
+                base_dir=file_path.parent,
+                max_width=line_length(_APPEARANCE[args.width] if args.width != "default" else None),
+            )
             failed = [r for r in results if r["status"] in BLOCKING_STATUSES]
             if failed:
                 client.delete_page(page_id)
@@ -304,7 +314,7 @@ def cmd_create(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
             )
         if args.width != "default":
             try:
-                client.set_page_appearance(page_id, "fixed" if args.width == "narrow" else "full-width")
+                client.set_page_appearance(page_id, _APPEARANCE[args.width])
             except ConfluenceAPIError:
                 logger.warning("Could not set page width (non-fatal)")
         cached = commands.retrieve_page(page_id, force=True)
@@ -589,7 +599,7 @@ def _report_saved(
 
 def cmd_update(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
     from .confluence_client import svg_files
-    from .confluence_client.image_upload import upload_images_and_rewrite
+    from .confluence_client.image_upload import line_length, upload_images_and_rewrite
 
     page_id = extract_page_id(args.page_id)
     file_path = Path(args.file)
@@ -610,11 +620,13 @@ def cmd_update(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
     if merged_content is not None:
         content = merged_content
 
+    appearance = _APPEARANCE[args.width] if args.width else commands.client.get_page_appearance(page_id)
+    max_width = line_length(appearance)
     content, upload_results = upload_images_and_rewrite(
-        commands.client, page_id, content, base_dir=file_path.parent
+        commands.client, page_id, content, base_dir=file_path.parent, max_width=max_width
     )
     _abort_on_failed_uploads(upload_results)
-    content = svg_files.apply_uploads(content, svg_uploads)
+    content = svg_files.apply_uploads(content, svg_uploads, max_width)
     before = _live_markdown(commands, page_id)
     for u in svg_uploads:
         if u["status"] == "uploaded":
@@ -641,9 +653,7 @@ def cmd_update(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
         )
         if args.width:
             try:
-                commands.client.set_page_appearance(
-                    page_id, {"full": "full-width", "narrow": "fixed"}.get(args.width, "fixed")
-                )
+                commands.client.set_page_appearance(page_id, _APPEARANCE[args.width])
             except ConfluenceAPIError:
                 logger.warning("Could not set page width (non-fatal)")
         cached = commands.retrieve_page(page_id, force=True)
@@ -1064,7 +1074,7 @@ def cmd_structural_op(commands: ConfluenceCommands, args: argparse.Namespace) ->
             adf, args.heading, args.content, after=not args.before
         )
     elif op == "replace-section":
-        from .confluence_client.image_upload import upload_images_and_rewrite
+        from .confluence_client.image_upload import line_length, upload_images_and_rewrite
 
         md_file = getattr(args, "file", None)
         md_text = getattr(args, "content", None) or ""
@@ -1078,7 +1088,11 @@ def cmd_structural_op(commands: ConfluenceCommands, args: argparse.Namespace) ->
                 sys.exit(1)
             md_text = md_path.read_text(encoding="utf-8")
             md_text, upload_results = upload_images_and_rewrite(
-                client, page_id, md_text, base_dir=md_path.parent
+                client,
+                page_id,
+                md_text,
+                base_dir=md_path.parent,
+                max_width=line_length(client.get_page_appearance(page_id)),
             )
             for r in upload_results:
                 if r["status"] == "uploaded":

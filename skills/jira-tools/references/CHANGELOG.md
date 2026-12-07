@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.0.8 (2026-12-07)
+
+### Confluence
+
+- Uploaded images and new SVG versions are centered and no wider than the
+  page column: 760 px on a fixed-width page, 1800 px on a full-width one.
+  Confluence stored them at their own width, so an image wider than the
+  column stuck out to the right.
+- `--width` sets the page width the way the Confluence editor does
+  (`full-width`, `fixed-width`). It used to write a value the editor
+  ignores, so pages stayed fixed width.
+
 ## v4.0.7 (2026-12-07)
 
 ### Jira

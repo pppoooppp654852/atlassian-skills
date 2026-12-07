@@ -11,6 +11,66 @@ logger = logging.getLogger(__name__)
 IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".bmp"})
 ImageUploadStatus = Literal["uploaded", "not_found", "not_image", "failed"]
 BLOCKING_STATUSES: frozenset[ImageUploadStatus] = frozenset({"not_found", "failed", "not_image"})
+FIXED_LINE_LENGTH = 760
+WIDE_LINE_LENGTH = 1800
+_SVG_TAG_RE = re.compile(rb"<svg\b[^>]*>", re.I)
+_ATTR_RE = re.compile(rb"""([\w:.-]+)\s*=\s*["']([^"']*)["']""")
+
+
+def line_length(appearance: str | None) -> int:
+    return WIDE_LINE_LENGTH if appearance in ("full-width", "max") else FIXED_LINE_LENGTH
+
+
+def natural_width(data: bytes) -> int | None:
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        width = int.from_bytes(data[16:20], "big")
+    elif data[:6] in (b"GIF87a", b"GIF89a"):
+        width = int.from_bytes(data[6:8], "little")
+    elif data[:2] == b"BM":
+        width = int.from_bytes(data[18:22], "little")
+    elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        width = _webp_width(data)
+    elif data[:2] == b"\xff\xd8":
+        width = _jpeg_width(data)
+    else:
+        width = _svg_width(data)
+    return width or None
+
+
+def _webp_width(data: bytes) -> int:
+    kind = data[12:16]
+    if kind == b"VP8X":
+        return int.from_bytes(data[24:27], "little") + 1
+    if kind == b"VP8L":
+        return (int.from_bytes(data[21:25], "little") & 0x3FFF) + 1
+    if kind == b"VP8 ":
+        return int.from_bytes(data[26:28], "little") & 0x3FFF
+    return 0
+
+
+def _jpeg_width(data: bytes) -> int:
+    i = 2
+    while i + 9 <= len(data) and data[i] == 0xFF:
+        marker = data[i + 1]
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            return int.from_bytes(data[i + 7 : i + 9], "big")
+        i += 2 + int.from_bytes(data[i + 2 : i + 4], "big")
+    return 0
+
+
+def _svg_width(data: bytes) -> int:
+    tag = _SVG_TAG_RE.search(data)
+    if not tag:
+        return 0
+    attrs = dict(_ATTR_RE.findall(tag.group(0)))
+    width = re.fullmatch(rb"\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*", attrs.get(b"width", b""))
+    if width:
+        return round(float(width.group(1)))
+    box = attrs.get(b"viewBox", b"").replace(b",", b" ").split()
+    try:
+        return round(float(box[2])) if len(box) == 4 else 0
+    except ValueError:
+        return 0
 
 _REF_RE = re.compile(
     r"!\[(?P<alt>(?:[^\]\\]|\\.)*)\]\((?P<ref><(?:[^>\\]|\\.)*>|[^)\n]+?)\)"
@@ -48,6 +108,7 @@ def upload_images_and_rewrite(
     page_id: str,
     markdown: str,
     base_dir: Path | None = None,
+    max_width: int = FIXED_LINE_LENGTH,
 ) -> tuple[str, list[dict[str, Any]]]:
     images = find_local_images(markdown, base_dir)
     results: list[dict[str, Any]] = []
@@ -68,9 +129,13 @@ def upload_images_and_rewrite(
             continue
         file_id = uploaded.get("fileId") or uploaded.get("id", "")
         collection = uploaded.get("collection") or f"contentId-{page_id}"
+        attrs: dict[str, Any] = {"layout": "center"}
+        width = natural_width(Path(img["resolved_path"]).read_bytes())
+        if width:
+            attrs.update(width=min(width, max_width), widthType="pixel")
         media = {
             "type": "mediaSingle",
-            "attrs": {"layout": "center"},
+            "attrs": attrs,
             "content": [
                 {
                     "type": "media",

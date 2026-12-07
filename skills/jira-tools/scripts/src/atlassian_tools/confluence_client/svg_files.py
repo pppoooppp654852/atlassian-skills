@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .converter_adf import _dest, _json
+from .image_upload import FIXED_LINE_LENGTH, natural_width
 
 SvgUploadStatus = Literal["uploaded", "unchanged", "conflict", "failed"]
 
@@ -142,12 +143,14 @@ def upload_edited(client: Any, page_id: str, edited: list[dict[str, Any]]) -> li
     return results
 
 
-def apply_uploads(markdown: str, uploads: list[dict[str, Any]]) -> str:
+def apply_uploads(markdown: str, uploads: list[dict[str, Any]], max_width: int = FIXED_LINE_LENGTH) -> str:
     ids = {}
+    widths: dict[str, int | None] = {}
     for u in uploads:
         if u["status"] == "uploaded":
             ids[u["file_id"]] = u["new_id"]
             ids[u["new_id"]] = u["new_id"]
+            widths[u["new_id"]] = natural_width(u["data"]) if "data" in u else None
     if not ids:
         return markdown
 
@@ -162,10 +165,14 @@ def apply_uploads(markdown: str, uploads: list[dict[str, Any]]) -> str:
         media["id"] = ids[media["id"]]
         old_width = media.pop("width", None)
         media.pop("height", None)
-        attrs = meta.get("attrs") or {}
-        if attrs.get("widthType", "pixel") == "pixel" and attrs.get("width") == old_width:
+        attrs = meta.setdefault("attrs", {})
+        if attrs.get("widthType", "pixel") == "pixel":
+            natural = attrs.get("width") in (None, old_width)
+            shown = widths[media["id"]] if natural else attrs["width"]
             attrs.pop("width", None)
             attrs.pop("widthType", None)
+            if shown:
+                attrs.update(width=min(shown, max_width), widthType="pixel")
         start = m.start("meta") - m.start()
         end = m.end("meta") - m.start()
         whole = m.group(0)

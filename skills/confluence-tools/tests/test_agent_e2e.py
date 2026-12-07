@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from atlassian_tools.confluence_client.image_upload import natural_width
 from conftest import (
     RESULTS_DIR,
     RICH_MD,
@@ -363,6 +365,9 @@ def test_creates_page_with_svg_diagram(agent: Any, client: Any, sandbox: Sandbox
     ((att, data),) = _svg_attachments(client, page)
     assert att["extensions"]["mediaType"] == "image/svg+xml"
     assert all(word in data.decode() for word in ("Client", "API", "Database"))
+    assert natural_width(data) == 760
+    sizes = [float(s) for s in re.findall(r"font-size\s*[=:]\s*[\"']?(\d+(?:\.\d+)?)", data.decode())]
+    assert all(size >= 14 for size in sizes), sizes
     (block,) = nodes_of(get_adf(client, page), "mediaSingle")
     assert block["content"][0]["attrs"]["id"] == att["extensions"]["fileId"]
 
