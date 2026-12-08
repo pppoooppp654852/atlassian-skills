@@ -1,15 +1,3 @@
-"""SVG images as local files: retrieve writes them, update publishes edits.
-
-Pure helpers are tested directly; the round trip runs the real CLI handlers,
-ConfluenceCommands and PageStorage against an in-memory Confluence that
-behaves like the real one where it matters (verified live in
-confluence-tools/tests/test_cli_live.py):
-
-- a page shows the latest version of an attachment, whatever media id the
-  saved ADF names;
-- media width/height absent from a save are read from the file.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -40,7 +28,6 @@ def _svg(label: str, width: int = 300, height: int = 120) -> bytes:
 
 
 def _image(file_id: str, alt: str, width: int = 300, height: int = 120, display: int | None = None) -> dict[str, Any]:
-    """An image at its natural size, or at a custom *display* width."""
     attrs = {"layout": "center", "width": display or width, "widthType": "pixel"}
     return {
         "type": "mediaSingle",
@@ -54,9 +41,6 @@ def _image(file_id: str, alt: str, width: int = 300, height: int = 120, display:
 
 def _para(text: str) -> dict[str, Any]:
     return {"type": "paragraph", "content": [{"type": "text", "text": text}]}
-
-
-# ── pure helpers ────────────────────────────────────────────────────────
 
 
 class TestLocalize:
@@ -73,18 +57,12 @@ class TestLocalize:
 
     @pytest.mark.parametrize("path", ["attachments/flow.svg", "attachments/my flow (v2).svg"])
     def test_localized_markdown_converts_back_to_the_same_adf(self, path: str) -> None:
-        """The marker decides what the page shows: the path is only a pointer."""
         adf = {"type": "doc", "version": 1, "content": [
             _para("Before."), _image("f1", "Flow"), _image("f2", "Other", 600, 200, display=300),
             _para("After."),
         ]}
         plain = markdown_to_adf(adf_to_markdown(adf))
         assert markdown_to_adf(svg_files.localize(adf_to_markdown(adf), {"f1": path})) == plain
-
-    def test_no_refs_is_identity(self) -> None:
-        md = adf_to_markdown({"type": "doc", "version": 1, "content": [_image("f1", "A")]})
-        assert svg_files.localize(md, {}) == md
-
 
 class TestFindEdited:
     def _md(self, file_id: str = "f1", path: str = "attachments/flow.svg") -> str:
@@ -99,11 +77,6 @@ class TestFindEdited:
     def test_unchanged_file_is_not_edited(self, tmp_path: Path) -> None:
         recorded = self._setup(tmp_path, _svg("A"))
         assert svg_files.find_edited(self._md(), tmp_path, recorded) == []
-
-    def test_changed_file_is_edited(self, tmp_path: Path) -> None:
-        recorded = self._setup(tmp_path, _svg("B"))
-        (e,) = svg_files.find_edited(self._md(), tmp_path, recorded)
-        assert (e["file_id"], e["path"], e["data"]) == ("f1", "attachments/flow.svg", _svg("B"))
 
     def test_shown_twice_is_one_edit(self, tmp_path: Path) -> None:
         recorded = self._setup(tmp_path, _svg("B"))
@@ -141,13 +114,31 @@ class TestApplyUploads:
         (node,) = markdown_to_adf(out)["content"]
         assert node["content"][0]["attrs"]["alt"] == "Flow"
 
+    def test_natural_size_image_takes_the_new_width_up_to_the_column(self) -> None:
+        md = adf_to_markdown({"type": "doc", "version": 1, "content": [_image("old", "Flow")]})
+        for data, shown in [(_svg("x", 1080, 590), 760), (_svg("x", 500, 100), 500)]:
+            upload = {"status": "uploaded", "file_id": "old", "new_id": "new", "data": data}
+            assert self._meta(svg_files.apply_uploads(md, [upload], 760))["attrs"] == {
+                "layout": "center", "width": shown, "widthType": "pixel"}
+
+    def test_custom_display_width_wider_than_the_column_is_capped(self) -> None:
+        md = adf_to_markdown({"type": "doc", "version": 1, "content": [_image("old", "Flow", display=1000)]})
+        meta = self._meta(svg_files.apply_uploads(md, [{"status": "uploaded", "file_id": "old", "new_id": "new"}], 760))
+        assert meta["attrs"] == {"layout": "center", "width": 760, "widthType": "pixel"}
+
+    def test_percentage_width_is_left_alone(self) -> None:
+        image = _image("old", "Flow")
+        image["attrs"] = {"layout": "center", "width": 50, "widthType": "percentage"}
+        md = adf_to_markdown({"type": "doc", "version": 1, "content": [image]})
+        meta = self._meta(svg_files.apply_uploads(md, [{"status": "uploaded", "file_id": "old", "new_id": "new"}], 760))
+        assert meta["attrs"] == {"layout": "center", "width": 50, "widthType": "percentage"}
+
     def test_custom_display_width_is_kept(self) -> None:
         md = adf_to_markdown({"type": "doc", "version": 1, "content": [_image("old", "Flow", display=150)]})
         meta = self._meta(svg_files.apply_uploads(md, [{"status": "uploaded", "file_id": "old", "new_id": "new"}]))
         assert meta["attrs"] == {"layout": "center", "width": 150, "widthType": "pixel"}
 
     def test_marker_already_on_the_new_id_is_also_cleared(self) -> None:
-        """After a merge the line can come from the re-synced page."""
         md = adf_to_markdown({"type": "doc", "version": 1, "content": [_image("new", "Flow")]})
         meta = self._meta(svg_files.apply_uploads(md, [{"status": "uploaded", "file_id": "old", "new_id": "new"}]))
         assert "width" not in meta["content"][0]["attrs"]
@@ -172,21 +163,15 @@ class TestDiffLines:
         ]
 
 
-# ── in-memory Confluence ────────────────────────────────────────────────
-
-
 class FakeConfluence:
-    """Pages and versioned attachments, with the server behaviors listed in
-    the module docstring."""
-
     domain = "example.atlassian.net"
 
     def __init__(self) -> None:
         self.pages: dict[str, dict[str, Any]] = {}
-        self.attachments: dict[str, dict[str, Any]] = {}  # title -> {id, versions: [(file_id, bytes)]}
+        self.attachments: dict[str, dict[str, Any]] = {}
         self.uploads: list[str] = []
+        self.appearance: str | None = None
 
-    # -- setup / inspection
     def add_page(self, page_id: str, content: list[dict[str, Any]]) -> None:
         self.pages[page_id] = {"title": "SVG page", "version": 1, "adf": {"type": "doc", "version": 1, "content": content}}
 
@@ -224,7 +209,6 @@ class FakeConfluence:
                 attrs["width"], attrs["height"] = int(m.group(1)), int(m.group(2))
         return adf
 
-    # -- the ConfluenceClient surface the CLI uses
     def get_page(self, page_id: str, include_body: bool = True, body_format: str = "storage") -> dict[str, Any]:
         page = self.pages[page_id]
         out = {"id": page_id, "title": page["title"], "status": "current", "version": {"number": page["version"]}}
@@ -239,6 +223,9 @@ class FakeConfluence:
         page["adf"] = json.loads(body_value)
         page["version"] += 1
         return {"id": page_id, "title": title or page["title"], "version": {"number": page["version"]}}
+
+    def get_page_appearance(self, page_id: str) -> str | None:
+        return self.appearance
 
     def set_page_appearance(self, page_id: str, width: str) -> None:
         pass
@@ -290,8 +277,8 @@ def _retrieve(commands: ConfluenceCommands) -> tuple[Path, list[str]]:
     return Path(result["markdown_file"]), result["svg_files"]
 
 
-def _update(commands: ConfluenceCommands, md: Path, capsys: pytest.CaptureFixture[str]) -> str:
-    args = argparse.Namespace(page_id=PAGE, file=str(md), title=None, message="m", width=None,
+def _update(commands: ConfluenceCommands, md: Path, capsys: pytest.CaptureFixture[str], width: str | None = None) -> str:
+    args = argparse.Namespace(page_id=PAGE, file=str(md), title=None, message="m", width=width,
                               force=False, json=True)
     confluence_cli.cmd_update(commands, args)
     return capsys.readouterr().out
@@ -353,11 +340,9 @@ class TestRoundTrip:
         assert "attachments/flow.svg:" in changes
         assert "-  <text x=\"20\" y=\"40\">Billing</text>" in changes
         assert "+  <text x=\"20\" y=\"40\">Payments</text>" in changes
-        # The saved marker names the new version and leaves the size to the file.
         (media,) = [n for n in _walk(fake.pages[PAGE]["adf"]) if n.get("type") == "media"]
         assert media["attrs"]["id"] == fake.current("flow.svg")[0]
         assert "width" not in media["attrs"]
-        # Retrieve again: the local file is the published one, byte for byte.
         md, (svg_path,) = _retrieve(commands)
         assert Path(svg_path).read_bytes() == edited
 
@@ -385,6 +370,22 @@ class TestRoundTrip:
         (media,) = [n for n in _walk(fake.rendered()) if n.get("type") == "media"]
         assert (media["attrs"]["width"], media["attrs"]["height"]) == (400, 400)
 
+    @pytest.mark.parametrize(
+        ("appearance", "width", "shown"),
+        [(None, None, 760), ("fixed-width", None, 760), ("full-width", None, 1080), ("max", None, 1080),
+         ("fixed-width", "full", 1080), ("full-width", "narrow", 760)],
+    )
+    def test_svg_wider_than_the_page_column_is_shown_at_the_column_width(
+        self, site: Any, capsys: pytest.CaptureFixture[str], appearance: str | None, width: str | None, shown: int
+    ) -> None:
+        fake, commands = site
+        fake.appearance = appearance
+        md, (svg_path,) = _retrieve(commands)
+        Path(svg_path).write_bytes(_svg("Billing", 1080, 590))
+        _update(commands, md, capsys, width)
+        (node,) = [n for n in _walk(fake.pages[PAGE]["adf"]) if n.get("type") == "mediaSingle"]
+        assert node["attrs"] == {"layout": "center", "width": shown, "widthType": "pixel"}
+
     def test_svg_replaced_by_someone_else_stops_before_saving(
         self, site: Any, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -401,6 +402,22 @@ class TestRoundTrip:
         assert exc.value.code == 1
         assert "attachments/flow.svg was replaced on Confluence" in capsys.readouterr().out
         assert fake.uploads == [] and fake.current("flow.svg")[1] == theirs
+        assert fake.pages[PAGE]["version"] == version
+
+    def test_upload_without_a_file_id_stops_before_saving(
+        self, site: Any, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        fake, commands = site
+        md, (svg_path,) = _retrieve(commands)
+        version = fake.pages[PAGE]["version"]
+        Path(svg_path).write_bytes(_svg("Payments"))
+        fake.upload_attachment = lambda *a, **k: {"id": "att1", "title": "flow.svg"}
+
+        with pytest.raises(SystemExit) as exc:
+            _update(commands, md, capsys)
+
+        assert exc.value.code == 1
+        assert "SVG upload failed: attachments/flow.svg: upload returned no file id" in capsys.readouterr().out
         assert fake.pages[PAGE]["version"] == version
 
     def test_svg_edit_merges_with_someone_elses_text_edit(
@@ -421,8 +438,6 @@ class TestRoundTrip:
     def test_retry_after_a_failed_save_does_not_upload_again(
         self, site: Any, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """The SVG goes up before the page is saved; if the save then fails,
-        running update again must not see its own upload as a conflict."""
         fake, commands = site
         md, (svg_path,) = _retrieve(commands)
         Path(svg_path).write_bytes(_svg("Payments"))

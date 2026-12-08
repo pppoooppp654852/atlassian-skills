@@ -1,12 +1,3 @@
-"""Auth CLI - OAuth 2.0 setup and management for Atlassian tools.
-
-Commands:
-  login     Start OAuth 2.0 authorization flow (opens browser)
-  status    Show current authentication method and details
-  logout    Remove stored OAuth tokens
-  export    Print OAuth credentials as env vars or JSON
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -18,6 +9,7 @@ import time
 from .shared.auth import default_site_url, load_credentials
 from .shared.oauth import (
     OAUTH_TOKEN_FILE,
+    advance_token,
     authorize,
     delete_token,
     exchange_code,
@@ -29,7 +21,6 @@ from .shared.oauth import (
 
 
 def cmd_login(args: argparse.Namespace) -> None:
-    """Start OAuth 2.0 (3LO) authorization flow."""
     client_id = os.getenv("ATLASSIAN_CLIENT_ID")
     client_secret = os.getenv("ATLASSIAN_CLIENT_SECRET")
 
@@ -51,14 +42,12 @@ def cmd_login(args: argparse.Namespace) -> None:
         )
         sys.exit(1)
 
-    # Step 1: Authorize (opens browser, waits for callback)
     try:
         code = authorize(client_id)
     except RuntimeError as e:
         print(f"Authorization failed: {e}", file=sys.stderr)
         sys.exit(1)
 
-    # Step 2: Exchange code for tokens
     print("Exchanging authorization code for tokens...")
     try:
         token_data = exchange_code(client_id, client_secret, code)
@@ -66,7 +55,6 @@ def cmd_login(args: argparse.Namespace) -> None:
         print(f"Token exchange failed: {e}", file=sys.stderr)
         sys.exit(1)
 
-    # Step 3: Fetch cloud info (cloud_id, site_url)
     print("Fetching Atlassian site information...")
     try:
         cloud_id, site_url = fetch_cloud_info(token_data["access_token"])
@@ -74,10 +62,9 @@ def cmd_login(args: argparse.Namespace) -> None:
         print(f"Failed to fetch site info: {e}", file=sys.stderr)
         sys.exit(1)
 
-    # Step 4: Save token
     token_data["cloud_id"] = cloud_id
     token_data["site_url"] = site_url
-    save_token(token_data)
+    save_token(advance_token(token_data, "issued"))
 
     print("\nOAuth login successful!")
     print(f"  Site: {site_url}")
@@ -87,14 +74,10 @@ def cmd_login(args: argparse.Namespace) -> None:
 
 
 def cmd_status(args: argparse.Namespace) -> None:
-    """Show current authentication method and details."""
     creds = load_credentials(silent=True)
 
     if creds.auth_type == "oauth":
         token_data = load_token()
-        expires_at = token_data.get("expires_at", 0) if token_data else 0
-        remaining = max(0, int(expires_at - time.time()))
-        minutes = remaining // 60
 
         print("Auth method: OAuth 2.0")
         if creds.access_token:
@@ -103,8 +86,9 @@ def cmd_status(args: argparse.Namespace) -> None:
         print(f"  Site: {creds.site_url}")
         if token_data:
             print(f"  Scopes: {token_data.get('scope', 'N/A')}")
-            if remaining > 0:
-                print(f"  Expires in: {minutes}m")
+            if token_data["status"] == "active":
+                remaining = max(0, int(token_data.get("expires_at", 0) - time.time()))
+                print(f"  Expires in: {remaining // 60}m")
             else:
                 print("  Status: expired (will auto-refresh on next use)")
             has_refresh = bool(token_data.get("refresh_token"))
@@ -128,7 +112,6 @@ def cmd_status(args: argparse.Namespace) -> None:
 
 
 def cmd_logout(args: argparse.Namespace) -> None:
-    """Remove stored OAuth tokens."""
     if not OAUTH_TOKEN_FILE.exists():
         print("No OAuth token found. Nothing to remove.")
         return
@@ -139,7 +122,6 @@ def cmd_logout(args: argparse.Namespace) -> None:
 
 
 def cmd_export(args: argparse.Namespace) -> None:
-    """Export OAuth credentials as env vars or JSON."""
     token_data = load_token()
     if not token_data:
         print("No OAuth token found. Run: atlassian-tools auth login", file=sys.stderr)
@@ -157,7 +139,6 @@ def cmd_export(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    """Auth CLI entry point."""
     parser = argparse.ArgumentParser(
         prog="atlassian-tools auth",
         description="OAuth 2.0 setup and management",

@@ -1,19 +1,3 @@
-"""Layering checks for atlassian_tools CLI modules.
-
-CLI layers (confluence_cli.py, jira_cli.py) should only call into the
-public surface of ConfluenceCommands / JiraCommands. These tests catch
-regressions where someone re-introduces a dependency on underscore-
-prefixed ("private") module-level names or instance methods.
-
-Allowed exceptions:
-- Importing `pathlib.Path as _Path` inside a function body is a stylistic
-  alias, not a layer violation. We only inspect top-level `from X import
-  _name` and direct `commands._method()` attribute access.
-- `getattr(args, "...")` and other stdlib private access (e.g. `_thread`)
-  are not relevant here; the scan is scoped to atlassian_tools imports
-  and method access on a local `commands` / `jira_commands` variable.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -31,8 +15,6 @@ CLI_FILES = [
 
 
 def _underscore_imports(source: str) -> list[tuple[int, str, str]]:
-    """Return (lineno, module, name) triples for `from <atlassian_tools...>
-    import _foo` at module level (excluding dunder names)."""
     tree = ast.parse(source)
     violations: list[tuple[int, str, str]] = []
     for node in ast.walk(tree):
@@ -48,8 +30,6 @@ def _underscore_imports(source: str) -> list[tuple[int, str, str]]:
 
 
 def _commands_private_calls(source: str) -> list[tuple[int, str]]:
-    """Return (lineno, attr) for `commands._foo(...)` or `jira_commands._foo(...)`
-    style accesses."""
     tree = ast.parse(source)
     violations: list[tuple[int, str]] = []
     targets = {"commands", "jira_commands"}
@@ -66,18 +46,10 @@ def _commands_private_calls(source: str) -> list[tuple[int, str]]:
 
 
 def _chained_private_calls(source: str) -> list[tuple[int, str]]:
-    """Return (lineno, chain) for two-step attribute chains that end in
-    a private name, e.g. `commands.client._request(...)` or
-    `commands.storage._load_index(...)`. These are worse than plain
-    `commands._foo` because they punch through the facade into the
-    collaborator's private API.
-    """
     tree = ast.parse(source)
     violations: list[tuple[int, str]] = []
     targets = {"commands", "jira_commands"}
     for node in ast.walk(tree):
-        # Match: Attribute( value = Attribute( value = Name, attr = X ), attr = Y )
-        # where the outer `attr` starts with '_' (non-dunder).
         if not isinstance(node, ast.Attribute):
             continue
         outer = node.attr
@@ -117,10 +89,6 @@ def test_cli_does_not_call_private_commands_methods(cli_file: Path) -> None:
 
 @pytest.mark.parametrize("cli_file", CLI_FILES, ids=lambda p: p.name)
 def test_cli_does_not_punch_through_facade(cli_file: Path) -> None:
-    """Catch `commands.client._request(...)` / `commands.storage._xxx(...)`
-    patterns where the CLI reaches through the Commands facade into a
-    collaborator's private API. The fix is always the same: add a
-    public method on Commands that owns the workflow."""
     source = cli_file.read_text(encoding="utf-8")
     violations = _chained_private_calls(source)
     assert violations == [], (

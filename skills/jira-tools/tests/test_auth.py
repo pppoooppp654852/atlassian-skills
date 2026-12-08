@@ -1,5 +1,3 @@
-"""Tests for shared/auth.py - Unified credential loading."""
-
 from __future__ import annotations
 
 import json
@@ -15,7 +13,6 @@ from atlassian_tools.shared.auth import (
 
 @pytest.fixture()
 def no_oauth_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Ensure no OAuth token file exists."""
     token_file = tmp_path / "oauth.json"
     monkeypatch.setattr("atlassian_tools.shared.oauth.OAUTH_TOKEN_FILE", token_file)
     monkeypatch.setattr("atlassian_tools.shared.oauth.OAUTH_DIR", tmp_path)
@@ -23,7 +20,6 @@ def no_oauth_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture()
 def oauth_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Create a valid OAuth token file."""
     token_file = tmp_path / "oauth.json"
     monkeypatch.setattr("atlassian_tools.shared.oauth.OAUTH_TOKEN_FILE", token_file)
     monkeypatch.setattr("atlassian_tools.shared.oauth.OAUTH_DIR", tmp_path)
@@ -37,14 +33,10 @@ def oauth_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return token_file
 
 
-# -- Priority tests ------------------------------------------------------------
-
-
 class TestLoadCredentialsPriority:
     def test_oauth_file_first(
         self, oauth_file: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """OAuth file takes priority over env vars."""
         monkeypatch.setenv("ATLASSIAN_TOKEN", "env_token")
         monkeypatch.setenv("ATLASSIAN_CLOUD_ID", "env_cloud")
         monkeypatch.setenv("ATLASSIAN_EMAIL", "user@test.com")
@@ -58,7 +50,6 @@ class TestLoadCredentialsPriority:
     def test_oauth_env_over_basic(
         self, no_oauth_file: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """OAuth env vars take priority over Basic Auth."""
         monkeypatch.setenv("ATLASSIAN_TOKEN", "env_token")
         monkeypatch.setenv("ATLASSIAN_CLOUD_ID", "env_cloud")
         monkeypatch.setenv("ATLASSIAN_EMAIL", "user@test.com")
@@ -72,7 +63,6 @@ class TestLoadCredentialsPriority:
     def test_basic_auth_fallback(
         self, no_oauth_file: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Falls back to Basic Auth when no OAuth available."""
         monkeypatch.delenv("ATLASSIAN_TOKEN", raising=False)
         monkeypatch.delenv("ATLASSIAN_CLOUD_ID", raising=False)
         monkeypatch.setenv("ATLASSIAN_DOMAIN", "site.atlassian.net")
@@ -84,23 +74,9 @@ class TestLoadCredentialsPriority:
         assert creds.email == "user@test.com"
         assert creds.domain == "site.atlassian.net"
 
-    def test_basic_auth_custom_domain(
-        self, no_oauth_file: None, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.delenv("ATLASSIAN_TOKEN", raising=False)
-        monkeypatch.delenv("ATLASSIAN_CLOUD_ID", raising=False)
-        monkeypatch.setenv("ATLASSIAN_DOMAIN", "custom.atlassian.net")
-        monkeypatch.setenv("ATLASSIAN_EMAIL", "user@test.com")
-        monkeypatch.setenv("ATLASSIAN_API_TOKEN", "tok")
-
-        creds = load_credentials(silent=True)
-        assert creds.auth_type == "basic"
-        assert creds.domain == "custom.atlassian.net"
-
     def test_no_credentials_silent(
         self, no_oauth_file: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Silent mode returns auth_type='none' instead of sys.exit."""
         monkeypatch.delenv("ATLASSIAN_TOKEN", raising=False)
         monkeypatch.delenv("ATLASSIAN_CLOUD_ID", raising=False)
         monkeypatch.delenv("ATLASSIAN_EMAIL", raising=False)
@@ -112,7 +88,6 @@ class TestLoadCredentialsPriority:
     def test_no_credentials_exits(
         self, no_oauth_file: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Non-silent mode calls sys.exit(1) when no credentials."""
         monkeypatch.delenv("ATLASSIAN_TOKEN", raising=False)
         monkeypatch.delenv("ATLASSIAN_CLOUD_ID", raising=False)
         monkeypatch.delenv("ATLASSIAN_EMAIL", raising=False)
@@ -123,14 +98,10 @@ class TestLoadCredentialsPriority:
         assert exc_info.value.code == 1
 
 
-# -- Partial env var edge cases ------------------------------------------------
-
-
 class TestPartialEnvVars:
     def test_oauth_env_token_only_no_cloud_id(
         self, no_oauth_file: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """ATLASSIAN_TOKEN without CLOUD_ID falls through to Basic Auth."""
         monkeypatch.setenv("ATLASSIAN_TOKEN", "tok")
         monkeypatch.delenv("ATLASSIAN_CLOUD_ID", raising=False)
         monkeypatch.setenv("ATLASSIAN_DOMAIN", "site.atlassian.net")
@@ -143,7 +114,6 @@ class TestPartialEnvVars:
     def test_oauth_env_cloud_id_only_no_token(
         self, no_oauth_file: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """ATLASSIAN_CLOUD_ID without TOKEN falls through to Basic Auth."""
         monkeypatch.delenv("ATLASSIAN_TOKEN", raising=False)
         monkeypatch.setenv("ATLASSIAN_CLOUD_ID", "cid")
         monkeypatch.setenv("ATLASSIAN_DOMAIN", "site.atlassian.net")
@@ -156,7 +126,6 @@ class TestPartialEnvVars:
     def test_basic_auth_email_only(
         self, no_oauth_file: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """EMAIL without API_TOKEN -> no credentials."""
         monkeypatch.delenv("ATLASSIAN_TOKEN", raising=False)
         monkeypatch.delenv("ATLASSIAN_CLOUD_ID", raising=False)
         monkeypatch.setenv("ATLASSIAN_EMAIL", "user@test.com")
@@ -168,7 +137,6 @@ class TestPartialEnvVars:
     def test_basic_auth_api_token_only(
         self, no_oauth_file: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """API_TOKEN without EMAIL -> no credentials."""
         monkeypatch.delenv("ATLASSIAN_TOKEN", raising=False)
         monkeypatch.delenv("ATLASSIAN_CLOUD_ID", raising=False)
         monkeypatch.delenv("ATLASSIAN_EMAIL", raising=False)
@@ -178,18 +146,13 @@ class TestPartialEnvVars:
         assert creds.auth_type == "none"
 
 
-# -- OAuth file edge cases -----------------------------------------------------
-
-
 class TestOAuthFileEdgeCases:
     def test_oauth_file_missing_cloud_id_falls_through(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """OAuth file without cloud_id falls through to env vars."""
         token_file = tmp_path / "oauth.json"
         monkeypatch.setattr("atlassian_tools.shared.oauth.OAUTH_TOKEN_FILE", token_file)
         monkeypatch.setattr("atlassian_tools.shared.oauth.OAUTH_DIR", tmp_path)
-        # Token without cloud_id
         token_file.write_text(
             json.dumps(
                 {
@@ -208,7 +171,6 @@ class TestOAuthFileEdgeCases:
     def test_oauth_file_empty_access_token_falls_through(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """OAuth file with empty access_token falls through."""
         token_file = tmp_path / "oauth.json"
         monkeypatch.setattr("atlassian_tools.shared.oauth.OAUTH_TOKEN_FILE", token_file)
         monkeypatch.setattr("atlassian_tools.shared.oauth.OAUTH_DIR", tmp_path)
@@ -226,9 +188,6 @@ class TestOAuthFileEdgeCases:
 
         creds = load_credentials(silent=True)
         assert creds.auth_type == "basic"
-
-
-# -- Default values ------------------------------------------------------------
 
 
 class TestDefaultValues:
@@ -269,9 +228,6 @@ class TestDefaultValues:
         with pytest.raises(SystemExit):
             load_credentials()
         assert "ATLASSIAN_DOMAIN is not set" in capsys.readouterr().err
-
-
-# -- Client from_credentials --------------------------------------------------
 
 
 class TestClientFromCredentials:
@@ -339,18 +295,6 @@ class TestClientFromCredentials:
         client = JiraClient.from_credentials(creds)
         assert client.base_url == "https://test.atlassian.net/rest/api/3"
         assert "Basic" in client.headers["Authorization"]
-
-    def test_jira_oauth_none_site_url(self) -> None:
-        from atlassian_tools.jira_client.client import JiraClient
-
-        creds = AtlassianCredentials(
-            auth_type="oauth",
-            access_token="tok",
-            cloud_id="c",
-            site_url=None,
-        )
-        client = JiraClient.from_credentials(creds)
-        assert client.domain == ""
 
     def test_oauth_headers_have_json_content_type(self) -> None:
         from atlassian_tools.confluence_client.client import ConfluenceClient

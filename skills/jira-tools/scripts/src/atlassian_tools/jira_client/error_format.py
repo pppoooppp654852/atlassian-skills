@@ -1,16 +1,3 @@
-"""Pretty-print Jira REST API error bodies for CLI users.
-
-Jira's 4xx responses come in two main shapes:
-
-  {"errorMessages": ["something went wrong"], "errors": {}}
-  {"errorMessages": [],                       "errors": {"priority": "..."}}
-
-The default error string from `BaseAtlassianClient._raise_for_status`
-just dumps the truncated JSON, leaving the user to mentally parse it.
-This module turns that into one human line per field, plus an optional
-"valid values" hint for known fields (priority today; extensible).
-"""
-
 from __future__ import annotations
 
 import json
@@ -27,19 +14,6 @@ def format_jira_error(
     client: JiraClient | None = None,
     project_key: str | None = None,
 ) -> str:
-    """Turn a Jira 4xx body into something a human can read.
-
-    Args:
-        status: HTTP status code (400 / 404 mostly).
-        body: Raw response text (may be JSON or anything).
-        client: Optional client used to fetch valid values (priorities).
-                When None, no "valid values" enrichment is attempted.
-        project_key: Optional project key for project-scoped enrichment.
-
-    Returns:
-        A multi-line human-readable string. Falls back to the raw body
-        when the JSON shape is unknown.
-    """
     parsed = _try_parse(body)
     if parsed is None:
         return f"API error {status}: {(body or '')[:200]}"
@@ -81,7 +55,6 @@ def _enrich(
     client: JiraClient | None,
     project_key: str | None,
 ) -> str | None:
-    """Add 'valid values for this project' hints for known fields."""
     if client is None:
         return None
 

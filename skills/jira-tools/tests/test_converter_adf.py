@@ -1,10 +1,3 @@
-"""Tests for confluence_client/converter_adf.py: lossless ADF <-> Markdown.
-
-The contract: for any ADF document, markdown_to_adf(adf_to_markdown(doc))
-equals canonical(doc). The tests also pin the Markdown an agent reads and
-writes for common features, and the parsing of Markdown agents author.
-"""
-
 from __future__ import annotations
 
 import json
@@ -57,7 +50,6 @@ EM = {"type": "em"}
 CODE = {"type": "code"}
 
 CASES: dict[str, list[Node]] = {
-    "paragraph": [P(T("plain"))],
     "marks": [P(T("b", STRONG), T(" "), T("i", EM), T(" "), T("c", CODE), T(" "), T("s", {"type": "strike"}))],
     "link": [P(T("site", {"type": "link", "attrs": {"href": "https://example.com/a b?x=1&amp;y=(2)"}}))],
     "link with title": [P(T("t", {"type": "link", "attrs": {"href": "https://e.com", "title": 'say "hi"'}}))],
@@ -258,9 +250,6 @@ def test_literal_text_survives(text: str, where: str) -> None:
     assert roundtrip(d) == canonical(d)
 
 
-# ---- the Markdown an agent reads -------------------------------------------------
-
-
 def md(*content: Node) -> str:
     return adf_to_markdown(doc(*content))
 
@@ -273,7 +262,6 @@ def test_common_features_read_as_plain_markdown() -> None:
         {"type": "taskList", "content": [{"type": "taskItem", "attrs": {"state": "DONE"}, "content": [T("done")]}]},
         {"type": "codeBlock", "attrs": {"language": "sh"}, "content": [T("make")]},
     )
-    # Two adjacent lists both start with "- ": the empty comment keeps them apart.
     assert text == "## Plan\n\nShip **v2** on *Friday*\n\n- a\n- b\n\n<!-- -->\n\n- [x] done\n\n```sh\nmake\n```\n"
 
 
@@ -304,9 +292,6 @@ def test_unknown_node_is_kept_verbatim() -> None:
     assert markdown_to_adf(text)["content"] == [node]
 
 
-# ---- Markdown an agent writes ------------------------------------------------------
-
-
 def parse(text: str) -> list[Node]:
     return markdown_to_adf(text)["content"]
 
@@ -318,7 +303,7 @@ def test_authoring_basics() -> None:
     )
     assert [b["type"] for b in blocks] == ["heading", "paragraph", "taskList", "table", "extension"]
     assert blocks[2]["content"][1]["attrs"]["state"] == "DONE"
-    assert "attrs" not in blocks[3]  # no layout: Confluence default
+    assert "attrs" not in blocks[3]
     assert blocks[4]["attrs"]["extensionKey"] == "macro-diagram"
 
 

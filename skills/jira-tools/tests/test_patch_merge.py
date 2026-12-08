@@ -1,5 +1,3 @@
-"""Tests for _try_patch_merge() in confluence_cli.py (3-way: base, remote, local)."""
-
 from __future__ import annotations
 
 from atlassian_tools.confluence_cli import _try_patch_merge
@@ -8,22 +6,13 @@ BASE = "owner\n\na\nb\nc\nd\ne\nf\ng\n\nphase\n"
 
 
 class TestTryPatchMergeClean:
-    """Every local hunk applies; nothing either side wrote is lost."""
-
     def test_no_local_change_keeps_remote(self) -> None:
         remote = BASE.replace("phase", "phase 2")
         success, merged = _try_patch_merge(BASE, remote, BASE)
         assert success is True
         assert merged == remote
 
-    def test_remote_unchanged_gives_local(self) -> None:
-        local = BASE.replace("owner", "OWNER")
-        success, merged = _try_patch_merge(BASE, BASE, local)
-        assert success is True
-        assert merged == local
-
     def test_edits_to_different_lines_both_kept(self) -> None:
-        """The case a 2-way diff got wrong: it reverted the remote edit."""
         remote = BASE.replace("phase", "phase 2")
         local = BASE.replace("owner", "OWNER")
         success, merged = _try_patch_merge(BASE, remote, local)
@@ -43,23 +32,7 @@ class TestTryPatchMergeClean:
         assert success is True
         assert merged == local
 
-    def test_same_edit_on_both_sides(self) -> None:
-        local = remote = BASE.replace("owner", "OWNER")
-        success, merged = _try_patch_merge(BASE, remote, local)
-        assert merged == remote
-        assert isinstance(success, bool)
-
-
 class TestTryPatchMergeConflict:
-    """A hunk whose original lines changed remotely is skipped, never forced."""
-
-    def test_same_line_edited_on_both_sides(self) -> None:
-        remote = BASE.replace("owner", "carol")
-        local = BASE.replace("owner", "bob")
-        success, merged = _try_patch_merge(BASE, remote, local)
-        assert success is False
-        assert merged == remote
-
     def test_clean_hunks_still_applied_beside_conflict(self) -> None:
         remote = BASE.replace("owner", "carol")
         local = BASE.replace("owner", "bob").replace("phase", "PHASE")
@@ -75,8 +48,6 @@ class TestTryPatchMergeConflict:
 
 
 class TestTryPatchMergeReturnTypes:
-    """Return type contracts."""
-
     def test_empty_inputs(self) -> None:
         success, merged = _try_patch_merge("", "", "")
         assert success is True

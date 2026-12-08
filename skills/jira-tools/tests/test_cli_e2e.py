@@ -1,19 +1,3 @@
-"""End-to-end CLI tests via `main()` entry points with mocked HTTP.
-
-These tests call the real `main()` functions (confluence_cli,
-jira_cli, __main__) and let argparse/subparser/handler/HTTP-session
-flow execute, with `responses` intercepting network calls. Covers:
-
-- __main__.py router (confluence / jira / auth dispatch, bad subcommand)
-- argparse construction in main()
-- Environment-driven credential loading
-- End-to-end request flow: session -> HTTP -> JSON decode -> envelope
-
-Subprocess is NOT used -- we invoke main() in-process so pytest-cov
-can instrument the code, and so we can redirect argv / env cleanly
-with monkeypatch.
-"""
-
 from __future__ import annotations
 
 import json
@@ -30,23 +14,13 @@ CONFLUENCE_DOMAIN = "test.atlassian.net"
 JIRA_DOMAIN = "test.atlassian.net"
 
 
-# ──────────────────────────────────────────────
-# Fixtures
-# ──────────────────────────────────────────────
-
-
 @pytest.fixture()
 def fake_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    """Seed environment so both CLIs pick basic auth from env vars."""
     storage = tmp_path / "storage"
     monkeypatch.setenv("ATLASSIAN_EMAIL", "test@example.com")
     monkeypatch.setenv("ATLASSIAN_API_TOKEN", "dummy-token")
     monkeypatch.setenv("ATLASSIAN_DOMAIN", CONFLUENCE_DOMAIN)
     monkeypatch.setenv("ATLASSIAN_STORAGE_ROOT", str(storage))
-    # Defensively unset Jira tuning vars that may leak from the host
-    # shell and silently change CLI behavior (e.g. JIRA_PROJECT_KEY
-    # making `priorities` go project-scoped). Individual tests
-    # re-set them as needed.
     for var in (
         "JIRA_PROJECT_KEY",
         "JIRA_SPRINT_NAME_PATTERN",
@@ -61,14 +35,8 @@ def _run_cli(
     argv: list[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Invoke a CLI's `main()` with a fabricated argv."""
     monkeypatch.setattr(sys, "argv", argv)
     cli_main()
-
-
-# ──────────────────────────────────────────────
-# __main__ router
-# ──────────────────────────────────────────────
 
 
 class TestMainRouter:
@@ -116,7 +84,6 @@ class TestMainRouter:
         monkeypatch: pytest.MonkeyPatch,
         flag: str,
     ) -> None:
-        """Distinguishes a stale uvx cached build from a fresh one."""
         from atlassian_tools import __version__
 
         monkeypatch.setattr(sys, "argv", ["atlassian-tools", flag])
@@ -126,11 +93,6 @@ class TestMainRouter:
         assert capsys.readouterr().out.strip() == __version__
 
 
-# ──────────────────────────────────────────────
-# Confluence CLI end-to-end (list)
-# ──────────────────────────────────────────────
-
-
 class TestConfluenceCliE2E:
     def test_list_empty_storage_emits_envelope(
         self,
@@ -138,8 +100,6 @@ class TestConfluenceCliE2E:
         capsys: pytest.CaptureFixture[str],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """`confluence-cli list --json` drives the full argparse -> handler
-        path and produces exactly one envelope line on stdout."""
         _run_cli(
             confluence_cli.main,
             ["confluence-cli", "list", "--json"],
@@ -158,8 +118,6 @@ class TestConfluenceCliE2E:
         capsys: pytest.CaptureFixture[str],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Full round trip: CLI -> ConfluenceCommands -> Client ->
-        requests.Session -> mocked HTTP -> back through the stack."""
         page_payload = {
             "id": "123",
             "title": "E2E Page",
@@ -229,11 +187,6 @@ class TestConfluenceCliE2E:
         env = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
         assert env["type"] == "error"
         assert env["data"]["kind"] == "not_found"
-
-
-# ──────────────────────────────────────────────
-# Jira CLI end-to-end (list + get)
-# ──────────────────────────────────────────────
 
 
 class TestJiraCliE2E:
@@ -315,7 +268,6 @@ class TestJiraCliE2E:
         assert env["type"] == "error"
         assert env["data"]["kind"] == "not_found"
 
-    # ───────── whoami (v2.1.0) ─────────
 
     @responses.activate
     def test_whoami_prints_account_fields(
@@ -339,9 +291,8 @@ class TestJiraCliE2E:
         assert "712020:aaa" in out
         assert "Hank Liao" in out
         assert "hank@example.com" in out
-        assert "api-token" in out  # auth method detected from Basic auth header
+        assert "api-token" in out
 
-    # ───────── priorities (v2.1.0) ─────────
 
     @responses.activate
     def test_priorities_site_level(
@@ -350,8 +301,6 @@ class TestJiraCliE2E:
         capsys: pytest.CaptureFixture[str],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        # Site-level path requires no JIRA_PROJECT_KEY default in env;
-        # the user's shell may have one set, so clear it explicitly.
         monkeypatch.delenv("JIRA_PROJECT_KEY", raising=False)
         responses.add(
             responses.GET,
@@ -407,7 +356,6 @@ class TestJiraCliE2E:
         assert "P0" in out
         assert "P1" in out
 
-    # ───────── open (v2.1.0) ─────────
 
     def test_open_calls_webbrowser(
         self,
@@ -415,7 +363,6 @@ class TestJiraCliE2E:
         capsys: pytest.CaptureFixture[str],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """`jira open <key>` must call webbrowser.open with the browse URL."""
         import webbrowser
 
         captured: dict[str, Any] = {}
@@ -430,7 +377,6 @@ class TestJiraCliE2E:
         assert captured["url"] == f"https://{JIRA_DOMAIN}/browse/PROJ-123"
         assert "Opened" in capsys.readouterr().out
 
-    # ───────── assign (v2.1.0) ─────────
 
     @responses.activate
     def test_assign_resolves_email_and_puts_assignee(
@@ -439,7 +385,6 @@ class TestJiraCliE2E:
         capsys: pytest.CaptureFixture[str],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        # /user/search returns one active match → resolves clean
         responses.add(
             responses.GET,
             f"https://{JIRA_DOMAIN}/rest/api/3/user/search",
@@ -453,13 +398,11 @@ class TestJiraCliE2E:
             ],
             status=200,
         )
-        # PUT /issue/.../assignee returns 204
         responses.add(
             responses.PUT,
             f"https://{JIRA_DOMAIN}/rest/api/3/issue/PROJ-1/assignee",
             status=204,
         )
-        # The post-assign sync call fetches the issue
         responses.add(
             responses.GET,
             f"https://{JIRA_DOMAIN}/rest/api/3/issue/PROJ-1",
@@ -519,7 +462,6 @@ class TestJiraCliE2E:
         err = capsys.readouterr().err
         assert "No user matches" in err
 
-    # ───────── create --sprint / --assignee (v2.1.0) ─────────
 
     @responses.activate
     def test_create_with_sprint_id(
@@ -528,32 +470,26 @@ class TestJiraCliE2E:
         capsys: pytest.CaptureFixture[str],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """--sprint with a numeric id calls the Agile API directly,
-        bypassing the JIRA_SPRINT_NAME_PATTERN auto-resolver."""
         monkeypatch.setenv("JIRA_PROJECT_KEY", "PROJ")
 
-        # createmeta lookup
         responses.add(
             responses.GET,
             f"https://{JIRA_DOMAIN}/rest/api/3/issue/createmeta",
             json={"projects": [{"issuetypes": [{"id": "10001", "name": "Task"}]}]},
             status=200,
         )
-        # create_issue
         responses.add(
             responses.POST,
             f"https://{JIRA_DOMAIN}/rest/api/3/issue",
             json={"key": "PROJ-99", "id": "20001"},
             status=201,
         )
-        # current user lookup (auto-assignee fallback when --assignee absent)
         responses.add(
             responses.GET,
             f"https://{JIRA_DOMAIN}/rest/api/3/myself",
             json={"accountId": "me-123", "displayName": "Me"},
             status=200,
         )
-        # Sprint-add via Agile API
         responses.add(
             responses.POST,
             f"https://{JIRA_DOMAIN}/rest/agile/1.0/sprint/42/issue",
@@ -567,6 +503,10 @@ class TestJiraCliE2E:
                 "create",
                 "Task",
                 "Quick fix",
+                "-d",
+                "Steps",
+                "--parent",
+                "PROJ-1",
                 "--sprint",
                 "42",
                 "-p",
@@ -577,11 +517,8 @@ class TestJiraCliE2E:
         out = capsys.readouterr().out
         assert "Created: PROJ-99" in out
         assert "sprint id 42" in out
-
-
-# ──────────────────────────────────────────────
-# __main__ router dispatch to real subcommands
-# ──────────────────────────────────────────────
+        created = next(c.request for c in responses.calls if c.request.method == "POST" and c.request.url.endswith("/issue"))
+        assert json.loads(created.body)["fields"]["parent"] == {"key": "PROJ-1"}
 
 
 class TestMainDispatch:
@@ -591,8 +528,6 @@ class TestMainDispatch:
         capsys: pytest.CaptureFixture[str],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """`atlassian-tools confluence list --json` reaches the
-        Confluence CLI via the router."""
         monkeypatch.setattr(
             sys,
             "argv",

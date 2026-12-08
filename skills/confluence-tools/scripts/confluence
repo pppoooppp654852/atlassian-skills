@@ -1,4 +1,2 @@
 #!/bin/sh
-# The Confluence CLI of atlassian-tools, which ships in the jira-tools skill.
-# The first run builds its environment (~30 s); later runs start at once.
 exec uvx --from "$HOME/.claude/skills/jira-tools/scripts" atlassian-tools confluence "$@"

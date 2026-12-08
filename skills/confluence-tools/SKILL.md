@@ -82,7 +82,9 @@ unique per space. New pages and their new tables are full width unless
 ## Images
 
 `![alt](./diagram.png)` in a file you pass to `create`, `update` or
-`replace-section` uploads that file and shows it in the page.
+`replace-section` uploads that file and shows it in the page, centered, at
+its own width but no wider than the page column (760 px on a fixed-width
+page, 1800 px on a full-width one). A new SVG version gets the same limit.
 
 - The path is absolute or relative to the Markdown file; don't copy the
   image. Wrap a path with spaces in `<...>`: `![alt](</a b/c.png>)`.
@@ -108,6 +110,10 @@ and the image points at it: `![Flow](attachments/flow.svg)<!-- adf-media: ... --
 - **Someone else replaced that SVG** since your retrieve: `update` stops
   with exit 1 and saves nothing: retrieve again, redo the edit, update again.
 - A new diagram is a new image: `![alt](./flow.svg)`.
+- Draw a diagram 760 px wide (`width="760"` with a matching `viewBox`), the
+  column of a fixed-width page, and let it grow downward. A wider SVG is
+  shrunk to fit the column and its text shrinks with it. Keep text at 14 px
+  or larger; wrap long labels onto several lines.
 - Confluence shows SVGs as raster images: `<foreignObject>`, links,
   animation, scripts and external images don't render. Text uses the
   server's fonts (CJK works), so leave room around labels.

@@ -1,12 +1,3 @@
-"""Compare agent E2E runs across SKILL.md variants and models.
-
-    python3 tests/compare.py tests/results/<dir> [tests/results/<dir> ...]
-
-Groups every run in the given summary.json files by (model, variant) and
-prints pass rate plus mean cost, turns, tool calls, tool errors and output
-tokens: per group overall, then per case.
-"""
-
 from __future__ import annotations
 
 import json
@@ -25,7 +16,7 @@ def load(dirs: list[str]) -> list[dict]:
 
 
 def row(label: str, runs: list[dict]) -> str:
-    passed = sum(r["passed"] for r in runs)
+    passed = sum(r["outcome"] == "passed" for r in runs)
     means = [sum(r[m] for r in runs) / len(runs) for m in METRICS]
     return (
         f"{label:<52}{passed:>3}/{len(runs):<3}{means[0]:>8.3f}{means[1]:>7.1f}"

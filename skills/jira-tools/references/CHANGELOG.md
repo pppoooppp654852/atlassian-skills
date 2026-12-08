@@ -1,5 +1,88 @@
 # Changelog
 
+## v4.0.8 (2026-12-07)
+
+### Confluence
+
+- Uploaded images and new SVG versions are centered and no wider than the
+  page column: 760 px on a fixed-width page, 1800 px on a full-width one.
+  Confluence stored them at their own width, so an image wider than the
+  column stuck out to the right.
+- `--width` sets the page width the way the Confluence editor does
+  (`full-width`, `fixed-width`). It used to write a value the editor
+  ignores, so pages stayed fixed width.
+
+## v4.0.7 (2026-12-07)
+
+### Jira
+
+- `create --parent` works with `-d`. It used to drop the parent unless the
+  description came from `--description-file`.
+- Descriptions and comments use the same Markdown as Confluence pages
+  (confluence-tools `references/markdown.md`), through the same converter.
+  An edited description keeps everything it had: images, panels, task lists,
+  decisions, mentions, status lozenges, dates and colored text. The old
+  converter lost some of these; an embedded image was dropped, or replaced by
+  a link to the attachment, on the next update. Mermaid and PlantUML fences
+  stay code blocks in Jira.
+- A `description.md` cached by an earlier version is in the old format. Run
+  `get --force` before editing it.
+
+### Removed
+
+- The `confluence-cli` and `jira-cli` console scripts. Use
+  `atlassian-tools confluence` and `atlassian-tools jira`, as the skills
+  already do.
+- Reading cache files no version of this repository writes
+  (`content.md`, `content.html`, `content.adf.json`, `description.txt`).
+  Fetch such a page or issue again with `--force`.
+
+### Internal
+
+- Dead code removed: unused client, command and storage methods, and the
+  shared exception subclasses nothing caught. Confluence and Jira storage
+  share one implementation of lookup, delete, listing and stats.
+- The Jira Markdown converter (`shared/adf_base.py`,
+  `shared/adf_markdown_base.py`) is removed. `jira_client/adf_converter.py`
+  adapts the Confluence converter to Jira: task and decision IDs, and diagram
+  fences as code blocks.
+- Tests that checked nothing another test did not already check were
+  removed, measured by mutation testing: every mutant the old suite killed
+  is still killed. Tests of error paths, option handling and accepted input
+  forms were kept, since the mutants do not model them.
+
+## v4.0.4 (2026-12-07)
+
+### Confluence
+
+- A `retrieve --force` whose fetch fails keeps the cached page. It used to
+  delete the cache first, so the next `retrieve` crashed.
+- `update` stops before saving when an edited SVG's upload returns no file
+  id. It used to save the page still pointing at the old SVG.
+
+### Local cache and OAuth
+
+- Each cached page and issue has a status in the index, `writing` or
+  `cached`. A write that was interrupted is fetched again instead of read
+  half-written. Caches written by older versions are adopted on first use.
+- The OAuth token file stores its status, `active` or `expired`. `auth
+  status` reports it, and a token stored as expired is refreshed on next use.
+
+### Internal
+
+- Every lifecycle has one status changed by one transition function: the
+  OAuth browser callback (`receive_callback`), the OAuth token
+  (`advance_token`) and each cache entry (`advance_cache`). Tests check that
+  nothing else writes them.
+- Image and SVG upload results carry one status from a declared union
+  (`ImageUploadStatus`, `SvgUploadStatus`), and success is read from that
+  status alone. confluence-tools' agent test records store pytest's
+  `outcome` instead of a `passed` flag.
+- Every CLI subcommand has an end-to-end test
+  (`tests/test_cli_every_command.py`); the coverage floor is 81%.
+- confluence-tools' contract test fails when uvx would run a build older
+  than this source, which happens when the source changes without a version bump.
+
 ## v4.0.0 (2026-12-07)
 
 ### Breaking Changes

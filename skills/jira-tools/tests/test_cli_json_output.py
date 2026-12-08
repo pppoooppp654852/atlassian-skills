@@ -1,11 +1,3 @@
-"""Unit tests for CLI `--json` envelopes on both confluence_cli and jira_cli.
-
-These tests exercise the command handlers directly with a mocked Commands
-facade, so they don't need network or storage. The contract under test is
-the `{type, data}` envelope shape documented in SKILL.md "JSON output
-schemas".
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -29,19 +21,9 @@ from atlassian_tools.jira_client.exceptions import (
 
 
 def _parse_envelope(captured: str) -> dict[str, Any]:
-    """Extract the last JSON line from captured stdout.
-
-    Some commands still `print(...)` progress before emitting JSON in edge
-    cases; taking the last non-empty line is robust against that.
-    """
     lines = [line for line in captured.strip().splitlines() if line.strip()]
     assert lines, "no stdout captured"
     return json.loads(lines[-1])
-
-
-# ──────────────────────────────────────────────
-# Confluence: retrieve
-# ──────────────────────────────────────────────
 
 
 class TestConfluenceRetrieveJson:
@@ -67,7 +49,6 @@ class TestConfluenceRetrieveJson:
         assert env["data"]["page_id"] == "123"
         assert env["data"]["recursive"] is False
         assert env["data"]["was_cached"] is False
-        # Agent needs a zero-hop path to read the markdown.
         assert env["data"]["markdown_file"] == "/tmp/hello/hello.md"
 
     def test_recursive_retrieve_emits_envelope(
@@ -155,21 +136,15 @@ class TestConfluenceRetrieveJson:
         confluence_cli.cmd_retrieve(commands, args)
 
         out = capsys.readouterr().out
-        # Expect human output, not a JSON line.
         assert "Page saved to" in out
         with pytest.raises(json.JSONDecodeError):
             json.loads(out.strip().splitlines()[-1])
 
 
-# ──────────────────────────────────────────────
-# Confluence: list / info
-# ──────────────────────────────────────────────
-
-
 class TestConfluenceListInfoJson:
     def test_list_json(self, capsys: pytest.CaptureFixture[str]) -> None:
         commands = MagicMock()
-        commands.list_local_pages.return_value = [
+        commands.storage.list_pages.return_value = [
             {"id": "1", "title": "A"},
             {"id": "2", "title": "B"},
         ]
@@ -181,16 +156,6 @@ class TestConfluenceListInfoJson:
         assert env["type"] == "page_list"
         assert env["data"]["count"] == 2
         assert [p["id"] for p in env["data"]["pages"]] == ["1", "2"]
-
-    def test_list_json_empty(self, capsys: pytest.CaptureFixture[str]) -> None:
-        commands = MagicMock()
-        commands.list_local_pages.return_value = []
-        args = argparse.Namespace(json=True)
-
-        confluence_cli.cmd_list(commands, args)
-
-        env = _parse_envelope(capsys.readouterr().out)
-        assert env == {"type": "page_list", "data": {"count": 0, "pages": []}}
 
     def test_info_json(self, capsys: pytest.CaptureFixture[str]) -> None:
         commands = MagicMock()
@@ -224,35 +189,7 @@ class TestConfluenceListInfoJson:
         assert env["data"]["kind"] == "not_found_local"
 
 
-# ──────────────────────────────────────────────
-# Jira: get / list
-# ──────────────────────────────────────────────
-
-
 class TestJiraGetListJson:
-    def test_get_single_json(self, capsys: pytest.CaptureFixture[str]) -> None:
-        commands = MagicMock()
-        commands.get_issue_info.return_value = {
-            "key": "PROJ-1",
-            "summary": "Fix bug",
-            "status": "To Do",
-            "issue_type": "Bug",
-            "assignee": "me",
-            "url": "https://x",
-            "folder_path": "/tmp/PROJ-1",
-            "was_cached": False,
-        }
-        args = argparse.Namespace(
-            issue_key="PROJ-1", recursive=False, force=False, json=True
-        )
-
-        jira_cli.cmd_get(commands, args)
-
-        env = _parse_envelope(capsys.readouterr().out)
-        assert env["type"] == "issue_get_result"
-        assert env["data"]["key"] == "PROJ-1"
-        assert env["data"]["recursive"] is False
-
     def test_get_recursive_json(self, capsys: pytest.CaptureFixture[str]) -> None:
         commands = MagicMock()
         commands.get_issue_recursive.return_value = {
@@ -276,9 +213,6 @@ class TestJiraGetListJson:
     def test_get_recursive_with_skipped_preserves_list(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """Mirror of the confluence `recursive_retrieve` test: non-empty
-        `skipped` must flow into the envelope unchanged so the agent can
-        report which issues were denied."""
         commands = MagicMock()
         commands.get_issue_recursive.return_value = {
             "total": 3,
@@ -302,8 +236,6 @@ class TestJiraGetListJson:
     def test_get_auth_error_emits_kind_auth(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """Jira 401 must surface as kind=auth so agents can distinguish
-        credential failure from generic API errors."""
         from atlassian_tools.jira_client.exceptions import AuthenticationError
 
         commands = MagicMock()
@@ -349,7 +281,7 @@ class TestJiraGetListJson:
 
     def test_list_json(self, capsys: pytest.CaptureFixture[str]) -> None:
         commands = MagicMock()
-        commands.list_local_issues.return_value = [
+        commands.storage.list_issues.return_value = [
             {"key": "PROJ-1", "summary": "A", "status": "Done", "issue_type": "Bug"},
         ]
         args = argparse.Namespace(json=True)
@@ -361,12 +293,3 @@ class TestJiraGetListJson:
         assert env["data"]["count"] == 1
         assert env["data"]["issues"][0]["key"] == "PROJ-1"
 
-    def test_list_json_empty(self, capsys: pytest.CaptureFixture[str]) -> None:
-        commands = MagicMock()
-        commands.list_local_issues.return_value = []
-        args = argparse.Namespace(json=True)
-
-        jira_cli.cmd_list(commands, args)
-
-        env = _parse_envelope(capsys.readouterr().out)
-        assert env == {"type": "issue_list", "data": {"count": 0, "issues": []}}

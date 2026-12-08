@@ -1,33 +1,3 @@
-"""Lossless conversion between Confluence ADF and editable Markdown.
-
-Markdown is the agent's editing view of a page. Every ADF node either has a
-Markdown form or travels inside an HTML-comment marker, so a page survives
-retrieve -> edit -> update unchanged except where the agent edited it.
-
-Serialization checks itself: each block is parsed back and compared with the
-original, and anything that would not come back identical is written as an
-opaque ``<!-- adf: {json} -->`` marker instead. The worst case is less
-readable Markdown, never lost content.
-
-Markers (documented for agents in confluence-tools/references/markdown.md):
-
-block   <!-- adf: {node} -->                          any node, verbatim
-        <!-- adf-attrs: {"attrs": {}, "marks": []} --> extra attrs/marks of the next block
-        <!-- adf-empty-para -->
-        <!-- adf-panel: info --> ... <!-- /adf-panel -->
-        <details><summary>T</summary> ... </details>  expand (<details nested>: nestedExpand)
-        <!-- adf-layout --> <!-- adf-column: 50 --> ... <!-- /adf-layout -->
-        <!-- adf-bodied-ext: {attrs} --> ... <!-- /adf-bodied-ext -->
-        <!-- adf-table: {attrs} -->                     before a pipe table
-        <!-- adf-table-block: {attrs} --> <!-- adf-row --> <!-- adf-th|adf-td: {attrs} -->
-            ... <!-- /adf-table-block -->               table whose cells hold blocks
-        ![alt](file)<!-- adf-media: {mediaSingle} -->
-inline  <!-- adf-mark: {mark} -->text<!-- /adf-mark -->
-        <!-- adf-mention: id="..." text="@Name" -->  <!-- adf-status: text="DONE" color="green" -->
-        <!-- adf-date: 1796342400000 -->  [url](url)<!-- adf-card -->  <br>
-cell    <!-- adf-cell: {attrs} --> or <!-- adf-cell-bg: #hex --> at the start of a pipe-table cell
-"""
-
 from __future__ import annotations
 
 import copy
@@ -40,8 +10,6 @@ from urllib.parse import unquote as _url_unquote
 
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
-
-__all__ = ["adf_to_markdown", "markdown_to_adf", "canonical"]
 
 Node = dict[str, Any]
 
@@ -80,31 +48,16 @@ _MARK_RANK = {
 _EMPTY_PARA = "<!-- adf-empty-para -->"
 
 _MD = MarkdownIt("commonmark", {"html": True}).enable(["table", "strikethrough"])
-# Keep hrefs byte-exact: no percent-encoding, no scheme filtering.
-_MD.validateLink = lambda url: True  # type: ignore[method-assign]
-_MD.normalizeLink = lambda url: url  # type: ignore[method-assign]
-_MD.normalizeLinkText = lambda url: url  # type: ignore[method-assign]
-
-
-# =============================================================================
-# Canonical form
-# =============================================================================
+_MD.validateLink = lambda url: True
+_MD.normalizeLink = lambda url: url
+_MD.normalizeLinkText = lambda url: url
 
 
 def canonical(node: Any) -> Any:
-    """Return the form ``markdown_to_adf`` produces for *node*.
-
-    Two nodes with equal canonical forms render identically: attributes
-    Confluence fills in and recomputes on every save are dropped (they would
-    otherwise show up as changes nobody made), adjacent text with equal marks
-    is merged, marks are sorted, defaults are made explicit, and whitespace at
-    the edges of bold/italic text moves outside the mark.
-    """
     node = copy.deepcopy(node)
     return _canon(node)
 
 
-# Recomputed by Confluence on save: localIds, link resolution, file metadata.
 _SERVER_ATTRS = frozenset({"localId", "__confluenceMetadata", "__fileName", "__fileMimeType", "__fileSize"})
 
 
@@ -187,7 +140,6 @@ def _canon_inline(nodes: list[Node]) -> list[Node]:
 
 
 def _strip_trailing_spaces(nodes: list[Node]) -> list[Node]:
-    """Trailing plain spaces at the end of a block are invisible; drop them."""
     last = nodes[-1]
     if last.get("type") == "text" and not last.get("marks") and last["text"].endswith(" "):
         text = last["text"].rstrip(" ")
@@ -223,13 +175,7 @@ def _split_edges(n: Node) -> list[Node]:
     return out
 
 
-# =============================================================================
-# ADF -> Markdown
-# =============================================================================
-
-
 def adf_to_markdown(adf: Node) -> str:
-    """Convert a Confluence ADF document to lossless editable Markdown."""
     doc = canonical(adf)
     blocks = [b for b in doc.get("content") or [] if isinstance(b, dict)]
     text = _join_blocks(blocks, verify=True)
@@ -242,19 +188,18 @@ def _join_blocks(nodes: list[Node], verify: bool = True) -> str:
     for n in nodes:
         t = n.get("type", "")
         if prev in _LIST_TYPES and t in _LIST_TYPES:
-            parts.append("<!-- -->")  # keeps two adjacent lists from merging
+            parts.append("<!-- -->")
         parts.append(_safe_block(n) if verify else _block(n))
         prev = t
     return "\n\n".join(parts)
 
 
 def _safe_block(node: Node) -> str:
-    """Markdown for *node*, or an opaque marker if it would not round-trip."""
     try:
         md = _block(node)
         if _parse_blocks(md) == [node]:
             return md
-    except Exception:  # noqa: BLE001 - any failure means "use the opaque form"
+    except Exception:
         pass
     return _opaque(node)
 
@@ -264,7 +209,6 @@ def _opaque(node: Node) -> str:
 
 
 def _json(obj: Any) -> str:
-    """JSON safe inside an HTML comment and a pipe-table row."""
     s = json.dumps(obj, ensure_ascii=False)
     return s.replace("--", "-\\u002d").replace("|", "\\u007c")
 
@@ -283,7 +227,7 @@ _COVERED: dict[str, tuple[str, ...] | None] = {
     "expand": ("title",),
     "nestedExpand": ("title",),
     "layoutSection": (),
-    "table": None,  # all attrs live in the table marker
+    "table": None,
     "mediaSingle": None,
     "bodiedExtension": None,
     "extension": ("extensionType", "extensionKey", "parameters"),
@@ -327,9 +271,6 @@ def _residual_prefix(node: Node, covered: tuple[str, ...] | None) -> str:
     if node.get("marks"):
         extra["marks"] = node["marks"]
     return f"<!-- adf-attrs: {_json(extra)} -->\n" if extra else ""
-
-
-# ---- block handlers -----------------------------------------------------------
 
 
 def _paragraph(node: Node) -> str | None:
@@ -465,7 +406,6 @@ _DIAGRAM_SYNTAX = {v: k for k, v in _DIAGRAMS.items()}
 
 
 def _diagram_parts(node: Node) -> tuple[str, str, Node] | None:
-    """(fence language, source, other parameters) of a diagram macro."""
     attrs = node.get("attrs") or {}
     params = attrs.get("parameters") or {}
     macro = params.get("macroParams") or {}
@@ -499,7 +439,6 @@ def _media_single(node: Node) -> str | None:
     alt = media.get("alt", "")
     if not isinstance(alt, str) or "\n" in alt:
         return None
-    # The marker identifies an attachment; the visible ref is a fixed word.
     ref = media.get("url", "") if media.get("type") == "external" else "attachment"
     if not isinstance(ref, str):
         return None
@@ -616,10 +555,6 @@ _BLOCK_HANDLERS = {
 }
 
 
-# ---- inline -------------------------------------------------------------------
-
-# Outer to inner. Comment-wrapped marks go outside so the Markdown ones nest
-# tightly around the text.
 _LAYERS = [
     "annotation",
     "__other__",
@@ -636,7 +571,6 @@ _NATIVE = {"link", "strike", "strong", "em", "code"}
 
 
 def _inline(nodes: list[Node], ctx: str) -> str:
-    """Markdown for inline content; ctx is para, heading, cell or task."""
     s = _edges(_render(nodes, _LAYERS, ctx, native=True), ctx)
     if _verify_inline(s, nodes, ctx):
         return s
@@ -653,7 +587,7 @@ def _opaque_inline(node: Node) -> str:
 def _verify_inline(s: str, nodes: list[Node], ctx: str) -> bool:
     try:
         got = _parse_inline_ctx(s, ctx)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
     return got == _canon_inline(copy.deepcopy(nodes))
 
@@ -703,7 +637,6 @@ _AUTOLINK_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]{1,31}:[^\s<>\\`*_\[\]]*")
 
 
 def _autolinkable(run: list[Node], link: Node, ctx: str) -> bool:
-    """`<url>` instead of `[url](url)` when the link text is the URL itself."""
     href = (link.get("attrs") or {}).get("href")
     return (
         len(run) == 1
@@ -816,7 +749,6 @@ def _escape(text: str, ctx: str) -> str:
 
 
 def _edges(s: str, ctx: str) -> str:
-    """Protect whitespace Markdown would trim and line starts it would parse."""
     lead = len(s) - len(s.lstrip())
     if lead == len(s):
         return _entities(s)
@@ -861,13 +793,7 @@ def _dest(url: str) -> str:
     return "<" + u.replace("<", "\\<").replace(">", "\\>") + ">"
 
 
-# =============================================================================
-# Markdown -> ADF
-# =============================================================================
-
-
 def markdown_to_adf(markdown: str) -> Node:
-    """Convert Markdown (with adf markers) to a Confluence ADF document."""
     return {"type": "doc", "version": 1, "content": _parse_blocks(markdown or "")}
 
 
@@ -905,7 +831,6 @@ class _Parser:
                 self.match[stack.pop()] = i
         self.pending_table: Node | None = None
 
-    # ---- block sequence
 
     def blocks(self, i: int, end: int, stop: Any = None) -> tuple[list[Node], int]:
         out: list[Node] = []
@@ -1018,7 +943,6 @@ class _Parser:
         return {"type": "bulletList", "content": self.items(i, j)}
 
     def task_items(self, i: int, j: int) -> list[Node] | None:
-        """Items of a `- [ ]` / `- [x]` list, or None if any item isn't one."""
         out: list[Node] = []
         k = i + 1
         while k < j:
@@ -1082,7 +1006,6 @@ class _Parser:
             node["attrs"] = meta
         return node
 
-    # ---- html blocks and markers
 
     def html_block(self, i: int, end: int, out: list[Node]) -> tuple[list[Node], int]:
         tok = self.t[i]
@@ -1125,7 +1048,7 @@ class _Parser:
                 return [], i + 1
             return [], i + 1
         if re.fullmatch(r"<!--.*?-->", text, re.S):
-            return [], i + 1  # plain comment, e.g. the separator between two lists
+            return [], i + 1
         details = re.match(r"<details(\s+nested)?\s*>", text, re.I)
         if details:
             return self.details(i, end, text, bool(details.group(1)))
@@ -1136,7 +1059,6 @@ class _Parser:
         return [{"type": "paragraph", "content": [{"type": "text", "text": text}]}] if text else [], i + 1
 
     def inline_html_block(self, i: int, end: int) -> tuple[list[Node], int]:
-        """A paragraph whose first line markdown-it took for raw HTML."""
         tok = self.t[i]
         src = tok.content.rstrip("\n")
         k = i + 1
@@ -1166,7 +1088,7 @@ class _Parser:
     def layout(self, i: int, end: int) -> tuple[list[Node], int]:
         cols: list[Node] = []
         k = i + 1
-        stop = lambda mk, tok: bool(mk) and mk[1] in ("adf-column", "adf-layout") and (mk[0] or mk[1] == "adf-column")  # noqa: E731
+        stop = lambda mk, tok: bool(mk) and mk[1] in ("adf-column", "adf-layout") and (mk[0] or mk[1] == "adf-column")
         while k < end:
             mk = _marker(self.t[k].content) if self.t[k].type == "html_block" else None
             if mk and mk[0] and mk[1] == "adf-layout":
@@ -1187,7 +1109,7 @@ class _Parser:
         colwidths = meta.pop("colwidths", None)
         rows: list[Node] = []
         k = i + 1
-        stop = lambda mk, tok: bool(mk) and mk[1] in ("adf-row", "adf-th", "adf-td", "adf-table-block")  # noqa: E731
+        stop = lambda mk, tok: bool(mk) and mk[1] in ("adf-row", "adf-th", "adf-td", "adf-table-block")
         while k < end:
             mk = _marker(self.t[k].content) if self.t[k].type == "html_block" else None
             if mk and mk[0] and mk[1] == "adf-table-block":
@@ -1215,7 +1137,6 @@ class _Parser:
             node["attrs"] = meta
         return [node], k
 
-    # ---- inline
 
     def inline(self, children: list[Token]) -> list[Node]:
         out: list[Node] = []
@@ -1351,7 +1272,6 @@ def _parse_kv(name: str, payload: str) -> Node:
 
 
 def _take_cell_marker(children: list[Token]) -> Node:
-    """Pop a leading adf-cell / adf-cell-bg marker off a pipe-table cell."""
     if not children or children[0].type != "html_inline":
         return {}
     mk = _marker(children[0].content)
@@ -1368,7 +1288,6 @@ def _take_cell_marker(children: list[Token]) -> Node:
 
 
 def _strip_prefix(nodes: list[Node], n: int) -> list[Node]:
-    """Drop the first n characters of text (the `[ ] ` of a task item)."""
     out = list(nodes)
     while n and out and out[0].get("type") == "text":
         t = out[0]["text"]
@@ -1382,7 +1301,6 @@ def _strip_prefix(nodes: list[Node], n: int) -> list[Node]:
 
 
 def _paragraphs(inline: list[Node]) -> list[Node]:
-    """A paragraph's inline nodes as blocks: images become mediaSingle."""
     if not any(n.get("type") == "__image__" for n in inline):
         para: Node = {"type": "paragraph"}
         if inline:
@@ -1445,11 +1363,7 @@ def _diagram(source: str, syntax: str) -> Node:
     }
 
 
-# ---- markers written by earlier versions of this tool ---------------------------
-
-
 def _legacy_ext(payload: str) -> Node:
-    """``<!-- adf-ext: key {params} -->`` from v2.x retrieves."""
     key, _, params = payload.partition(" ")
     attrs: Node = {"extensionType": "com.atlassian.confluence.macro.core", "extensionKey": key}
     if params.strip():
@@ -1461,7 +1375,6 @@ def _legacy_ext(payload: str) -> Node:
 
 
 def _apply_legacy_media_meta(node: Node, payload: str) -> None:
-    """``<!-- adf-media-meta: id=... collection=... -->`` from v2.x retrieves."""
     params = {}
     for token in payload.split():
         if "=" in token:

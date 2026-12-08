@@ -1,9 +1,7 @@
-# OS / editor
 .DS_Store
 .idea/
 .vscode/
 
-# Python
 __pycache__/
 *.py[cod]
 .venv/
@@ -12,10 +10,8 @@ __pycache__/
 .coverage
 htmlcov/
 
-# Test output
 tests/results/
 
-# Local Atlassian output and secrets
 .atlassian/
 storage/
 .env

@@ -37,6 +37,18 @@ ln -s ~/dev/atlassian-skills/skills/confluence-tools ~/.claude/skills/confluence
 
 `confluence-tools` runs the CLI that ships in `jira-tools`, so install both. Both need `ATLASSIAN_DOMAIN` (e.g. `your-site.atlassian.net`); see each skill's `SKILL.md` for authentication and usage.
 
+## Development
+
+[`AGENTS.md`](AGENTS.md) holds the rules for changing this repo. Run every check before you commit:
+
+```bash
+uvx pytest
+(cd skills/jira-tools && uv run --project scripts pytest -m "not integration" --cov)
+(cd skills/confluence-tools && uvx --with requests --with pyyaml --with markdown-it-py pytest)
+```
+
+The first enforces the repo-wide rules (no comments, no bypassed checks, coverage floor). Live tests against Atlassian Cloud are described in each skill's `tests/`.
+
 ## License
 
 [MIT](LICENSE)

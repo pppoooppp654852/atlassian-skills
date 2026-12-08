@@ -1,54 +1,3 @@
-#!/usr/bin/env python3
-"""
-Jira CLI - Command-line interface for Jira operations
-
-Commands:
-  get <issue_key> [-r] [-f]             Get issue information (-r for recursive)
-  create <project> <type> <summary>     Create a new issue (auto-adds to sprint/labels if configured)
-  update <issue_key>                    Update an issue
-  comment <issue_key> <text>            Add a comment
-  transition <issue_key> <status>       Change issue status
-  search <jql>                          Search issues with JQL
-  types <project>                       List issue types for project
-  assign-to-me <issue_key>              Assign issue to yourself
-  set-parent <issue_key> <parent_key>   Set or clear parent issue
-  add-to-sprint <issue_keys>            Add issues to a sprint
-  add-label <issue_keys> <labels>       Add labels to issues
-  link <key> <type> <target>             Create an issue link
-  unlink <link_id>                      Remove an issue link
-  link-types                            List available link types
-  watchers <issue_key>                  List watchers on an issue
-  watch <issue_key>                     Watch an issue
-  unwatch <issue_key>                   Stop watching an issue
-  log-work <key> <time> [-c comment]    Add a worklog entry
-  worklogs <issue_key>                  List worklogs on an issue
-  attach <issue_key> <files...>         Upload attachments to an issue
-  list                                  List locally cached issues
-  info <issue_key>                      Show local issue details
-  sync <issue_key>                      Sync local issue with remote
-  delete <issue_key>                    Delete from local storage
-  storage                               Show storage information
-
-Environment Variables (configure in ~/.claude/settings.json):
-  JIRA_SPRINT_NAME_PATTERN              Sprint name pattern (e.g., "PROJ Sprint *" where * = number)
-  JIRA_DEFAULT_LABELS                   Comma-separated default labels for new issues
-
-Examples:
-  uv run python jira_cli.py get PROJ-123
-  uv run python jira_cli.py get PROJ-100 -r          # Recursive retrieval
-  uv run python jira_cli.py create PROJ Task "Implement feature"
-  uv run python jira_cli.py create PROJ Story "Feature" --description-file spec.md
-  uv run python jira_cli.py create PROJ Task "No sprint" --no-sprint
-  uv run python jira_cli.py set-parent PROJ-200 PROJ-100
-  uv run python jira_cli.py set-parent PROJ-200 --clear
-  uv run python jira_cli.py add-to-sprint PROJ-1,PROJ-2 -s "PROJ Sprint 160"
-  uv run python jira_cli.py add-label PROJ-1,PROJ-2 tpa,backend
-  uv run python jira_cli.py update PROJ-123 -s "New title"
-  uv run python jira_cli.py comment PROJ-123 "Added notes"
-  uv run python jira_cli.py transition PROJ-123 "In Progress"
-  uv run python jira_cli.py search "project = PROJ AND status = 'To Do'"
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -60,8 +9,8 @@ from typing import Any
 
 import requests
 
-from .jira_client import JiraClient, JiraCommands
-from .jira_client.commands import UserResolutionError
+from .jira_client.client import JiraClient
+from .jira_client.commands import JiraCommands, UserResolutionError
 from .jira_client.error_format import format_jira_error
 from .jira_client.exceptions import (
     AuthenticationError,
@@ -83,12 +32,7 @@ def _print_api_error(
     client: JiraClient | None = None,
     project_key: str | None = None,
 ) -> None:
-    """Format a JiraAPIError and print to stderr.
-
-    Uses `format_jira_error` to break field-level errors onto their own lines
-    and append valid-values hints for known fields (priority).
-    """
-    body = getattr(exc, "response_text", None) or getattr(exc, "response_body", None)
+    body = exc.response_text
     status = getattr(exc, "status_code", 0) or 0
     if body:
         print(
@@ -100,20 +44,10 @@ def _print_api_error(
         print(f"✗ API error: {exc}", file=sys.stderr)
 
 
-def _load_credentials_legacy() -> tuple[str | None, str | None, str | None]:
-    """Legacy credential loader - kept for backward compatibility in tests."""
-    domain = os.getenv("ATLASSIAN_DOMAIN")
-    email = os.getenv("ATLASSIAN_EMAIL")
-    api_token = os.getenv("ATLASSIAN_API_TOKEN")
-    return domain, email, api_token
-
-
 def load_defaults() -> dict[str, Any]:
-    """Load optional default settings from environment variables."""
     sprint_pattern = os.getenv("JIRA_SPRINT_NAME_PATTERN")
     default_labels_str = os.getenv("JIRA_DEFAULT_LABELS", "")
 
-    # Parse comma-separated labels
     default_labels = []
     if default_labels_str:
         default_labels = [
@@ -124,7 +58,6 @@ def load_defaults() -> dict[str, Any]:
 
 
 def get_project_board_id(client: JiraClient, project_key: str) -> int | None:
-    """Get the first scrum board ID for a project."""
     url = f"https://{client.domain}/rest/agile/1.0/board"
     params = {"projectKeyOrId": project_key, "type": "scrum"}
     try:
@@ -138,7 +71,6 @@ def get_project_board_id(client: JiraClient, project_key: str) -> int | None:
 
 
 def get_active_sprints(client: JiraClient, board_id: int) -> list[dict[str, Any]]:
-    """Get active sprints for a board."""
     url = f"https://{client.domain}/rest/agile/1.0/board/{board_id}/sprint"
     try:
         response = requests.get(url, headers=client.headers, params={"state": "active"})
@@ -152,17 +84,6 @@ def get_active_sprints(client: JiraClient, board_id: int) -> list[dict[str, Any]
 def find_active_sprint(
     client: JiraClient, sprint_pattern: str, project_key: str
 ) -> dict[str, Any] | None:
-    """
-    Find active sprint matching the pattern.
-
-    Args:
-        client: JiraClient instance
-        sprint_pattern: Pattern like "📜 PROJ Sprint *" where * is the sprint number
-        project_key: Project key to search in
-
-    Returns:
-        Sprint dict with id and name, or None if not found
-    """
     board_id = get_project_board_id(client, project_key)
     if not board_id:
         return None
@@ -177,17 +98,6 @@ def find_active_sprint(
 def add_issue_to_sprint(
     client: JiraClient, sprint_id: int, issue_keys: list[str]
 ) -> bool:
-    """
-    Add issues to a sprint using the Agile API.
-
-    Args:
-        client: JiraClient instance
-        sprint_id: Sprint ID
-        issue_keys: List of issue keys to add
-
-    Returns:
-        True if successful, False otherwise
-    """
     url = f"https://{client.domain}/rest/agile/1.0/sprint/{sprint_id}/issue"
     try:
         response = requests.post(
@@ -199,13 +109,10 @@ def add_issue_to_sprint(
 
 
 def cmd_get(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """Get issue information"""
     as_json = getattr(args, "json", False)
     try:
         if args.recursive:
-            # Recursive retrieval
             def progress_callback(current: int, total: int, key: str) -> None:
-                # Progress messages go to stderr so JSON mode keeps stdout clean.
                 print(f"[{current}/{total}] Retrieving {key}...", file=sys.stderr)
 
             result = commands.get_issue_recursive(
@@ -216,7 +123,6 @@ def cmd_get(commands: JiraCommands, args: argparse.Namespace) -> None:
                 emit_json("issue_get_result", {**result, "recursive": True})
                 return
 
-            # Print results
             if result["skipped"]:
                 print(
                     f"\n✓ Retrieved {result['total']} issues ({result['skipped_count']} skipped):\n"
@@ -224,12 +130,10 @@ def cmd_get(commands: JiraCommands, args: argparse.Namespace) -> None:
             else:
                 print(f"\n✓ Retrieved {result['total']} issues:\n")
 
-            # Print tree
             _print_issue_tree(result["tree"]["roots"], "", result["skipped"])
 
             print(f"\n  Saved to: {result['root_path']}")
         else:
-            # Single issue retrieval
             info = commands.get_issue_info(args.issue_key, force=args.force)
 
             if as_json:
@@ -254,8 +158,6 @@ def cmd_get(commands: JiraCommands, args: argparse.Namespace) -> None:
             print(f"✗ Issue {args.issue_key} not found")
         sys.exit(1)
     except AuthenticationError as e:
-        # Must come before JiraAPIError because AuthenticationError is a
-        # subclass and `except JiraAPIError` would otherwise shadow it.
         if as_json:
             emit_error("auth", message=str(e))
         else:
@@ -272,16 +174,13 @@ def cmd_get(commands: JiraCommands, args: argparse.Namespace) -> None:
 def _print_issue_tree(
     nodes: list[dict[str, Any]], prefix: str, skipped: list[str]
 ) -> None:
-    """Print issue tree with box drawing characters"""
     for i, node in enumerate(nodes):
         is_last = i == len(nodes) - 1
         connector = "└─" if is_last else "├─"
 
-        # Check if skipped
         skip_marker = " [SKIPPED: Permission denied]" if node["key"] in skipped else ""
         print(f"  {prefix}{connector} {node['key']} ({node['type']}){skip_marker}")
 
-        # Recurse into children
         children = node.get("tree_children", [])
         if children:
             next_prefix = prefix + ("   " if is_last else "│  ")
@@ -289,7 +188,6 @@ def _print_issue_tree(
 
 
 def _resolve_project_key(args: argparse.Namespace) -> str | None:
-    """Return the explicit `project` arg or the JIRA_PROJECT_KEY default."""
     explicit = getattr(args, "project", None)
     if explicit:
         return explicit
@@ -299,11 +197,6 @@ def _resolve_project_key(args: argparse.Namespace) -> str | None:
 def _add_to_named_sprint(
     client: JiraClient, sprint_arg: str, project_key: str | None, issue_key: str
 ) -> tuple[bool, str]:
-    """Add an issue to a sprint identified by name or numeric id.
-
-    Returns (success, label) where label is a printable description of the
-    sprint that was targeted.
-    """
     if sprint_arg.isdigit():
         ok = add_issue_to_sprint(client, int(sprint_arg), [issue_key])
         return ok, f"sprint id {sprint_arg}"
@@ -319,7 +212,6 @@ def _add_to_named_sprint(
 
 
 def cmd_create(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """Create a new issue"""
     project_key = _resolve_project_key(args)
     if not project_key:
         print(
@@ -330,10 +222,8 @@ def cmd_create(commands: JiraCommands, args: argparse.Namespace) -> None:
         sys.exit(1)
 
     try:
-        # Load defaults
         defaults = load_defaults()
 
-        # Merge labels: user-provided + defaults (no duplicates)
         user_labels = args.labels.split(",") if args.labels else []
         all_labels = (
             list(set(user_labels + defaults["default_labels"]))
@@ -341,7 +231,6 @@ def cmd_create(commands: JiraCommands, args: argparse.Namespace) -> None:
             else None
         )
 
-        # Resolve --assignee to an accountId once, before the create call.
         assignee_account_id: str | None = None
         if getattr(args, "assignee", None):
             try:
@@ -350,7 +239,6 @@ def cmd_create(commands: JiraCommands, args: argparse.Namespace) -> None:
                 print(f"✗ {e}", file=sys.stderr)
                 sys.exit(1)
 
-        # Check if using description file
         if args.description_file:
             result = commands.create_ticket_with_file(
                 project_key=project_key,
@@ -374,11 +262,11 @@ def cmd_create(commands: JiraCommands, args: argparse.Namespace) -> None:
                 assignee=assignee_account_id,
                 priority=args.priority,
                 labels=all_labels,
+                parent_key=args.parent,
             )
             print(f"\n✓ Created: {result['key']}")
             print(f"  URL: {result['url']}")
 
-        # Sprint handling. `--sprint <name|id>` wins over the auto-pattern.
         sprint_arg = getattr(args, "sprint", None)
         if sprint_arg:
             ok, label = _add_to_named_sprint(
@@ -397,7 +285,6 @@ def cmd_create(commands: JiraCommands, args: argparse.Namespace) -> None:
             else:
                 print("  Sprint: No active sprint matching pattern")
 
-        # Show labels if any were added
         if all_labels:
             print(f"  Labels: {', '.join(all_labels)}")
 
@@ -405,9 +292,7 @@ def cmd_create(commands: JiraCommands, args: argparse.Namespace) -> None:
         print(f"✗ Description file not found: {e}", file=sys.stderr)
         sys.exit(1)
     except ValidationError as e:
-        # ValidationError is also a JiraAPIError; only use the pretty
-        # formatter when the underlying response body looks structured.
-        body = getattr(e, "response_text", None) or getattr(e, "response_body", None)
+        body = e.response_text
         if body:
             _print_api_error(e, client=commands.client, project_key=project_key)
         else:
@@ -419,9 +304,7 @@ def cmd_create(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_update(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """Update an issue"""
     try:
-        # Handle description from file or direct text
         description = args.description
         if args.description_file:
             desc_path = Path(args.description_file)
@@ -433,8 +316,6 @@ def cmd_update(commands: JiraCommands, args: argparse.Namespace) -> None:
                 sys.exit(1)
             description = desc_path.read_text(encoding="utf-8")
 
-        # Resolve --assignee to an accountId. The update_ticket method
-        # already supports an `assignee` param (accountId form).
         assignee_account_id: str | None = None
         if getattr(args, "assignee", None):
             try:
@@ -467,7 +348,6 @@ def cmd_update(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_assign_to_me(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """Assign issue to current user"""
     try:
         result = commands.assign_to_me(args.issue_key)
         print(f"\n✓ Assigned {result['key']} to you")
@@ -482,7 +362,6 @@ def cmd_assign_to_me(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_comment(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """Add a comment to an issue"""
     try:
         result = commands.add_comment(args.issue_key, args.comment)
         print(f"\n✓ Comment added to {result['issue_key']}")
@@ -497,7 +376,6 @@ def cmd_comment(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_transition(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """Transition issue to a new status"""
     try:
         result = commands.transition_ticket(args.issue_key, args.status)
         print(f"\n✓ Transitioned {result['key']} to '{result['new_status']}'")
@@ -515,8 +393,6 @@ def cmd_transition(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_delete_issue(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """Delete issue from Jira (requires confirmation)"""
-    # Safety confirmation for destructive server-side delete
     if not getattr(args, "yes", False):
         print(
             f"WARNING: This will permanently delete issue {args.issue_key} from Jira."
@@ -544,7 +420,6 @@ def cmd_delete_issue(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_search(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """Search issues with JQL"""
     try:
         results = commands.search_issues(args.jql, max_results=args.limit)
         if results:
@@ -565,7 +440,6 @@ def cmd_search(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_types(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """List issue types for a project"""
     try:
         types = commands.list_issue_types(args.project)
         print(f"\n✓ Issue types for {args.project}:\n")
@@ -581,10 +455,9 @@ def cmd_types(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_list(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """List local issues command"""
     as_json = getattr(args, "json", False)
     try:
-        issues = commands.list_local_issues()
+        issues = commands.storage.list_issues()
     except OSError as e:
         if as_json:
             emit_error("storage", message=str(e))
@@ -604,10 +477,8 @@ def cmd_list(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_sync(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """Sync issue command"""
     try:
         if args.all:
-            # Sync all issues
             issues = commands.storage.list_issues()
             total = len(issues)
             print(f"Syncing {total} issues...")
@@ -628,7 +499,6 @@ def cmd_sync(commands: JiraCommands, args: argparse.Namespace) -> None:
 
             print(f"\n✓ Sync complete: {success_count} succeeded, {fail_count} failed")
         else:
-            # Sync single issue
             if not args.issue_key:
                 print(
                     "Error: issue_key is required when --all is not specified",
@@ -646,7 +516,6 @@ def cmd_sync(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_info(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """Show local issue info command"""
     details = commands.show_issue_details(args.issue_key)
     if not details:
         print(f"✗ Issue {args.issue_key} not found locally")
@@ -665,7 +534,6 @@ def cmd_info(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_delete(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """Delete local issue command"""
     if commands.delete_local_issue(args.issue_key):
         print(f"\n✓ Issue {args.issue_key} deleted from local storage")
     else:
@@ -674,8 +542,7 @@ def cmd_delete(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_storage(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """Show storage info command"""
-    info = commands.get_storage_info()
+    info = commands.storage.get_stats()
     print("\n✓ Storage information:")
     print(f"  Directory: {info['storage_dir']}")
     print(f"  Total issues: {info['total_issues']}")
@@ -683,7 +550,6 @@ def cmd_storage(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_set_parent(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """Set or clear parent issue"""
     try:
         if args.clear:
             result = commands.set_parent(args.issue_key, None)
@@ -713,12 +579,10 @@ def cmd_set_parent(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_add_to_sprint(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """Add issues to a sprint"""
     try:
         defaults = load_defaults()
         issue_keys = [k.strip() for k in args.issue_keys.split(",")]
 
-        # Determine project key
         project = args.project or os.getenv("JIRA_PROJECT_KEY")
         if not project:
             print(
@@ -726,16 +590,13 @@ def cmd_add_to_sprint(commands: JiraCommands, args: argparse.Namespace) -> None:
             )
             sys.exit(1)
 
-        # Determine sprint
         sprint = None
         if args.sprint_name:
-            # User provided explicit sprint name - search for it
             sprint = find_active_sprint(commands.client, args.sprint_name, project)
             if not sprint:
                 print(f"✗ Sprint not found: {args.sprint_name}")
                 sys.exit(1)
         elif defaults["sprint_pattern"]:
-            # Use default pattern
             sprint = find_active_sprint(
                 commands.client, defaults["sprint_pattern"], project
             )
@@ -750,7 +611,6 @@ def cmd_add_to_sprint(commands: JiraCommands, args: argparse.Namespace) -> None:
             )
             sys.exit(1)
 
-        # Add to sprint
         if add_issue_to_sprint(commands.client, sprint["id"], issue_keys):
             print(f"\n✓ Added {len(issue_keys)} issue(s) to sprint: {sprint['name']}")
             for key in issue_keys:
@@ -765,7 +625,6 @@ def cmd_add_to_sprint(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_add_label(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """Add labels to issues"""
     try:
         issue_keys = [k.strip() for k in args.issue_keys.split(",")]
         labels = [label.strip() for label in args.labels.split(",")]
@@ -773,14 +632,11 @@ def cmd_add_label(commands: JiraCommands, args: argparse.Namespace) -> None:
         success_count = 0
         for issue_key in issue_keys:
             try:
-                # Get current labels
                 issue = commands.client.get_issue(issue_key, fields=["labels"])
                 current_labels = issue.get("fields", {}).get("labels", [])
 
-                # Merge labels (no duplicates)
                 new_labels = list(set(current_labels + labels))
 
-                # Update
                 commands.client.update_issue(issue_key, {"labels": new_labels})
                 print(f"✓ Added labels to {issue_key}")
                 success_count += 1
@@ -797,7 +653,6 @@ def cmd_add_label(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_download_attachments(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """Download all attachments of an issue to a local directory"""
     dest_dir = Path(args.dest_dir)
 
     try:
@@ -828,7 +683,6 @@ def cmd_download_attachments(commands: JiraCommands, args: argparse.Namespace) -
 
 
 def cmd_link(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """Create an issue link"""
     try:
         commands.client.create_issue_link(
             args.link_type, args.issue_key, args.target_key
@@ -843,7 +697,6 @@ def cmd_link(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_unlink(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """Delete an issue link"""
     try:
         commands.client.delete_issue_link(args.link_id)
         print(f"Removed link {args.link_id}")
@@ -856,7 +709,6 @@ def cmd_unlink(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_link_types(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """List available issue link types"""
     try:
         types = commands.client.get_issue_link_types()
         for t in types:
@@ -867,7 +719,6 @@ def cmd_link_types(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_watchers(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """List watchers on an issue"""
     try:
         data = commands.client.get_watchers(args.issue_key)
         watchers = data.get("watchers", [])
@@ -883,7 +734,6 @@ def cmd_watchers(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_watch(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """Add yourself as watcher"""
     try:
         me = commands.client.get_current_user()
         commands.client.add_watcher(args.issue_key, me["accountId"])
@@ -897,7 +747,6 @@ def cmd_watch(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_unwatch(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """Remove yourself as watcher"""
     try:
         me = commands.client.get_current_user()
         commands.client.remove_watcher(args.issue_key, me["accountId"])
@@ -911,7 +760,6 @@ def cmd_unwatch(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_log_work(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """Add a worklog entry"""
     try:
         comment = getattr(args, "comment", "") or ""
         result = commands.client.add_worklog(args.issue_key, args.time_spent, comment)
@@ -928,7 +776,6 @@ def cmd_log_work(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_worklogs(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """List worklogs on an issue"""
     try:
         worklogs = commands.client.get_worklogs(args.issue_key)
         if worklogs:
@@ -949,7 +796,6 @@ def cmd_worklogs(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_attach(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """Upload attachments to an issue"""
     try:
         for fp in args.files:
             result = commands.client.upload_attachment(args.issue_key, fp)
@@ -969,7 +815,6 @@ def cmd_attach(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_assign(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """Assign an issue to a user resolved from email / name / accountId."""
     try:
         result = commands.assign_user(args.issue_key, args.user)
         print(f"\n✓ Assigned {result['key']} to {result['account_id']}")
@@ -987,7 +832,6 @@ def cmd_assign(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_priorities(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """List valid priorities (site-level or filtered to a project)."""
     project_key = getattr(args, "project", None) or os.getenv("JIRA_PROJECT_KEY")
     try:
         priorities = commands.list_priorities(project_key)
@@ -1013,7 +857,6 @@ def cmd_priorities(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def cmd_open(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """Open the issue in the default browser."""
     import webbrowser
 
     url = f"https://{commands.client.domain}/browse/{args.issue_key}"
@@ -1021,14 +864,11 @@ def cmd_open(commands: JiraCommands, args: argparse.Namespace) -> None:
     if opened:
         print(f"Opened {url}")
     else:
-        # webbrowser.open returns False on environments without a browser
-        # (CI, headless). Still print the URL so the agent / user can use it.
         print(f"Could not open a browser. URL: {url}", file=sys.stderr)
         sys.exit(1)
 
 
 def cmd_whoami(commands: JiraCommands, args: argparse.Namespace) -> None:
-    """Show the current Atlassian account the CLI is acting as."""
     try:
         user = commands.client.get_current_user()
     except AuthenticationError as e:
@@ -1048,7 +888,6 @@ def cmd_whoami(commands: JiraCommands, args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    """Main CLI entry point"""
     parser = argparse.ArgumentParser(
         description="Jira CLI - Create and manage Jira issues",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1065,7 +904,6 @@ Examples:
         """,
     )
 
-    # Global argument for storage location
     parser.add_argument(
         "-o",
         "--output-dir",
@@ -1074,7 +912,6 @@ Examples:
 
     subparsers = parser.add_subparsers(dest="command", help="Command to execute")
 
-    # Get command
     get_parser = subparsers.add_parser("get", help="Get issue information")
     get_parser.add_argument("issue_key", help="Issue key (e.g., PROJ-123)")
     get_parser.add_argument(
@@ -1092,7 +929,6 @@ Examples:
         help="Emit a {type, data} JSON envelope on stdout (agent-friendly)",
     )
 
-    # Create command
     create_parser = subparsers.add_parser("create", help="Create a new issue")
     create_parser.add_argument(
         "project",
@@ -1132,7 +968,6 @@ Examples:
         help="Skip auto-adding to sprint (ignores JIRA_SPRINT_NAME_PATTERN)",
     )
 
-    # Update command
     update_parser = subparsers.add_parser("update", help="Update an issue")
     update_parser.add_argument("issue_key", help="Issue key")
     update_parser.add_argument("-s", "--summary", help="New summary")
@@ -1151,25 +986,21 @@ Examples:
         help="New assignee — email, displayName, or accountId.",
     )
 
-    # Assign to me command
     assign_parser = subparsers.add_parser(
         "assign-to-me", help="Assign issue to current user"
     )
     assign_parser.add_argument("issue_key", help="Issue key")
 
-    # Comment command
     comment_parser = subparsers.add_parser("comment", help="Add a comment")
     comment_parser.add_argument("issue_key", help="Issue key")
     comment_parser.add_argument("comment", help="Comment text")
 
-    # Transition command
     transition_parser = subparsers.add_parser("transition", help="Change issue status")
     transition_parser.add_argument("issue_key", help="Issue key")
     transition_parser.add_argument(
         "status", help='Target status (e.g., "In Progress", "Done")'
     )
 
-    # Delete issue command
     delete_issue_parser = subparsers.add_parser(
         "delete-issue", help="Delete issue from Jira"
     )
@@ -1178,18 +1009,15 @@ Examples:
         "--yes", "-y", action="store_true", help="Skip confirmation prompt"
     )
 
-    # Search command
     search_parser = subparsers.add_parser("search", help="Search issues with JQL")
     search_parser.add_argument("jql", help="JQL query string")
     search_parser.add_argument(
         "-l", "--limit", type=int, default=50, help="Max results (default: 50)"
     )
 
-    # Types command
     types_parser = subparsers.add_parser("types", help="List issue types for project")
     types_parser.add_argument("project", help="Project key")
 
-    # List command
     list_parser = subparsers.add_parser("list", help="List locally stored issues")
     list_parser.add_argument(
         "--json",
@@ -1197,27 +1025,22 @@ Examples:
         help="Emit a {type, data} JSON envelope on stdout (agent-friendly)",
     )
 
-    # Sync command
     sync_parser = subparsers.add_parser("sync", help="Sync local issue with remote")
     sync_parser.add_argument("issue_key", nargs="?", help="Issue key")
     sync_parser.add_argument(
         "--all", action="store_true", help="Sync all locally cached issues"
     )
 
-    # Info command
     info_parser = subparsers.add_parser("info", help="Show local issue details")
     info_parser.add_argument("issue_key", help="Issue key")
 
-    # Delete command
     delete_parser = subparsers.add_parser(
         "delete", help="Delete issue from local storage"
     )
     delete_parser.add_argument("issue_key", help="Issue key")
 
-    # Storage command
     subparsers.add_parser("storage", help="Show storage information")
 
-    # Set-parent command
     set_parent_parser = subparsers.add_parser(
         "set-parent", help="Set or clear parent issue"
     )
@@ -1227,7 +1050,6 @@ Examples:
         "--clear", action="store_true", help="Clear/remove parent"
     )
 
-    # Add-to-sprint command
     sprint_parser = subparsers.add_parser(
         "add-to-sprint", help="Add issues to a sprint"
     )
@@ -1244,7 +1066,6 @@ Examples:
         "-p", "--project", help="Project key (defaults to JIRA_PROJECT_KEY)"
     )
 
-    # Add-label command
     label_parser = subparsers.add_parser("add-label", help="Add labels to issues")
     label_parser.add_argument(
         "issue_keys", help="Comma-separated issue keys (e.g., PROJ-1,PROJ-2)"
@@ -1253,7 +1074,6 @@ Examples:
         "labels", help="Comma-separated labels to add (e.g., tpa,backend)"
     )
 
-    # Download-attachments command
     dl_parser = subparsers.add_parser(
         "download-attachments", help="Download all attachments of an issue"
     )
@@ -1262,7 +1082,6 @@ Examples:
         "dest_dir", help="Destination directory for downloaded files"
     )
 
-    # Issue links
     link_parser = subparsers.add_parser("link", help="Create an issue link")
     link_parser.add_argument("issue_key", help="Source issue key")
     link_parser.add_argument(
@@ -1275,7 +1094,6 @@ Examples:
 
     subparsers.add_parser("link-types", help="List available link types")
 
-    # Watchers
     watchers_parser = subparsers.add_parser(
         "watchers", help="List watchers on an issue"
     )
@@ -1287,7 +1105,6 @@ Examples:
     unwatch_parser = subparsers.add_parser("unwatch", help="Stop watching an issue")
     unwatch_parser.add_argument("issue_key", help="Issue key")
 
-    # Worklogs
     log_work_parser = subparsers.add_parser("log-work", help="Add a worklog entry")
     log_work_parser.add_argument("issue_key", help="Issue key")
     log_work_parser.add_argument("time_spent", help="Time spent (e.g. 2h, 30m, 1d)")
@@ -1298,14 +1115,12 @@ Examples:
     )
     worklogs_parser.add_argument("issue_key", help="Issue key")
 
-    # Attachments (upload)
     attach_parser = subparsers.add_parser(
         "attach", help="Upload attachments to an issue"
     )
     attach_parser.add_argument("issue_key", help="Issue key")
     attach_parser.add_argument("files", nargs="+", help="File path(s) to upload")
 
-    # Assign to a specific user
     assign_user_parser = subparsers.add_parser(
         "assign", help="Assign an issue to a user (email, displayName, or accountId)"
     )
@@ -1317,7 +1132,6 @@ Examples:
         "0/N matches error with a candidate list.",
     )
 
-    # Priorities listing
     priorities_parser = subparsers.add_parser(
         "priorities", help="List valid priority values"
     )
@@ -1328,13 +1142,11 @@ Examples:
         "filters to that project's createmeta allowedValues.",
     )
 
-    # Open in browser
     open_parser = subparsers.add_parser(
         "open", help="Open the issue in your default browser"
     )
     open_parser.add_argument("issue_key", help="Issue key")
 
-    # whoami
     subparsers.add_parser(
         "whoami", help="Show the current Atlassian account the CLI is acting as"
     )
@@ -1345,13 +1157,11 @@ Examples:
         parser.print_help()
         sys.exit(1)
 
-    # Load credentials and initialize
     from .shared.auth import load_credentials
 
     creds = load_credentials()
     client = JiraClient.from_credentials(creds)
 
-    # Resolve storage path
     storage_dir = resolve_storage_path(args.output_dir, "jira/issues")
     try:
         storage = IssueStorage(storage_dir=storage_dir)
@@ -1364,7 +1174,6 @@ Examples:
 
     commands = JiraCommands(client, storage=storage)
 
-    # Execute command
     command_handlers = {
         "get": cmd_get,
         "create": cmd_create,
@@ -1405,7 +1214,3 @@ Examples:
     else:
         parser.print_help()
         sys.exit(1)
-
-
-if __name__ == "__main__":
-    main()
