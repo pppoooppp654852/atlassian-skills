@@ -1,5 +1,13 @@
 # Changelog
 
+## v4.0.10 (2026-12-10)
+
+### Confluence
+
+- `create`, `update` and the structural commands warn when an image's alt
+  text holds a colon (`:` or `：`): Confluence Cloud drops such alt text on
+  save. SKILL.md says to write alt text without one.
+
 ## v4.0.9 (2026-12-09)
 
 ### Confluence

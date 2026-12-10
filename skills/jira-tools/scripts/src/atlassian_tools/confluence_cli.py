@@ -272,6 +272,7 @@ def cmd_create(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
 
     def body(markdown: str) -> str:
         adf = markdown_to_adf(markdown)
+        _warn_colon_alts(adf)
         if args.width == "full":
             from .confluence_client.page_layout import apply_table_layout
 
@@ -512,6 +513,13 @@ def _check_version_conflict(
             print("   Invalid choice. Please enter 'a' or 'b'.")
 
 
+def _warn_colon_alts(adf: Any) -> None:
+    from .confluence_client.image_upload import colon_alts
+
+    for alt in colon_alts(adf):
+        print(f"  ⚠ Confluence drops alt text with a colon: {alt!r}. Write it without one.", file=sys.stderr)
+
+
 def _abort_on_failed_uploads(upload_results: list[dict[str, Any]]) -> None:
     from .confluence_client.image_upload import BLOCKING_STATUSES
 
@@ -633,6 +641,7 @@ def cmd_update(commands: ConfluenceCommands, args: argparse.Namespace) -> None:
             before = before.replace(u["file_id"], u["new_id"])
 
     adf_doc = markdown_to_adf(content)
+    _warn_colon_alts(adf_doc)
     if args.width == "full":
         from .confluence_client.page_layout import apply_table_layout
 
@@ -1114,6 +1123,7 @@ def cmd_structural_op(commands: ConfluenceCommands, args: argparse.Namespace) ->
         adf = sops.add_expand(adf, args.title, args.body)
     elif op == "add-rule":
         adf = sops.add_rule(adf)
+    _warn_colon_alts(adf)
     new_value = json.dumps(adf, ensure_ascii=False)
     title = page.get("title", "")
     version = page.get("version", {}).get("number", 1)

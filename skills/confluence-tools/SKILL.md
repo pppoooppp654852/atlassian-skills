@@ -89,6 +89,8 @@ leaves the column instead (see SVG diagrams).
 
 - The path is absolute or relative to the Markdown file; don't copy the
   image. Wrap a path with spaces in `<...>`: `![alt](</a b/c.png>)`.
+- Write alt text without a colon (`:` or `：`): Confluence drops such alt
+  text, and the command warns about it.
 - The site rejects attachments over 1 MB: shrink the image first (smaller
   size, or JPEG).
 - A missing, oversize or non-image file stops the command before anything

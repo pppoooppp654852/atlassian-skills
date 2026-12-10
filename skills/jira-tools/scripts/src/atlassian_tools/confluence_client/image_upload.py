@@ -92,6 +92,18 @@ _REF_RE = re.compile(
 )
 
 
+def colon_alts(adf: Any) -> list[str]:
+    """Alt texts Confluence Cloud drops on save: it keeps no alt that holds a colon."""
+    alts: list[str] = []
+    if isinstance(adf, dict):
+        alt = (adf.get("attrs") or {}).get("alt") if adf.get("type") == "media" else None
+        if isinstance(alt, str) and (":" in alt or "\uff1a" in alt):
+            alts.append(alt)
+        for child in adf.get("content") or []:
+            alts += colon_alts(child)
+    return alts
+
+
 def find_local_images(markdown: str, base_dir: Path | None = None) -> list[dict[str, Any]]:
     images = []
     for m in _REF_RE.finditer(markdown):
