@@ -21,6 +21,20 @@ def line_length(appearance: str | None) -> int:
     return WIDE_LINE_LENGTH if appearance in ("full-width", "max") else FIXED_LINE_LENGTH
 
 
+def fit_width(attrs: dict[str, Any], width: int, max_width: int, *, breakout: bool) -> None:
+    """Show an image `width` px wide in a page whose column is `max_width`.
+
+    A wider image shrinks to the column, except a `breakout` one (an SVG drawn
+    wide on purpose): it leaves the column, centered, up to the widest page.
+    """
+    if breakout and width > max_width:
+        attrs.update(layout="full-width", width=min(width, WIDE_LINE_LENGTH), widthType="pixel")
+        return
+    if attrs.get("layout") in ("wide", "full-width"):
+        attrs["layout"] = "center"
+    attrs.update(width=min(width, max_width), widthType="pixel")
+
+
 def natural_width(data: bytes) -> int | None:
     if data[:8] == b"\x89PNG\r\n\x1a\n":
         width = int.from_bytes(data[16:20], "big")
@@ -132,7 +146,7 @@ def upload_images_and_rewrite(
         attrs: dict[str, Any] = {"layout": "center"}
         width = natural_width(Path(img["resolved_path"]).read_bytes())
         if width:
-            attrs.update(width=min(width, max_width), widthType="pixel")
+            fit_width(attrs, width, max_width, breakout=filename.lower().endswith(".svg"))
         media = {
             "type": "mediaSingle",
             "attrs": attrs,

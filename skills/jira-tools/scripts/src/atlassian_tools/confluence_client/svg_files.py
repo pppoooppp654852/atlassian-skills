@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .converter_adf import _dest, _json
-from .image_upload import FIXED_LINE_LENGTH, natural_width
+from .image_upload import FIXED_LINE_LENGTH, fit_width, natural_width
 
 SvgUploadStatus = Literal["uploaded", "unchanged", "conflict", "failed"]
 
@@ -172,7 +172,7 @@ def apply_uploads(markdown: str, uploads: list[dict[str, Any]], max_width: int =
             attrs.pop("width", None)
             attrs.pop("widthType", None)
             if shown:
-                attrs.update(width=min(shown, max_width), widthType="pixel")
+                fit_width(attrs, shown, max_width, breakout=True)
         start = m.start("meta") - m.start()
         end = m.end("meta") - m.start()
         whole = m.group(0)

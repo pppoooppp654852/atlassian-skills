@@ -114,17 +114,32 @@ class TestApplyUploads:
         (node,) = markdown_to_adf(out)["content"]
         assert node["content"][0]["attrs"]["alt"] == "Flow"
 
-    def test_natural_size_image_takes_the_new_width_up_to_the_column(self) -> None:
+    @pytest.mark.parametrize(
+        ("width", "column", "attrs"),
+        [(500, 760, {"layout": "center", "width": 500, "widthType": "pixel"}),
+         (1080, 760, {"layout": "full-width", "width": 1080, "widthType": "pixel"}),
+         (2400, 760, {"layout": "full-width", "width": 1800, "widthType": "pixel"}),
+         (1080, 1800, {"layout": "center", "width": 1080, "widthType": "pixel"})],
+    )
+    def test_natural_size_image_takes_the_new_width_breaking_out_of_a_narrower_column(
+        self, width: int, column: int, attrs: dict[str, Any]
+    ) -> None:
         md = adf_to_markdown({"type": "doc", "version": 1, "content": [_image("old", "Flow")]})
-        for data, shown in [(_svg("x", 1080, 590), 760), (_svg("x", 500, 100), 500)]:
-            upload = {"status": "uploaded", "file_id": "old", "new_id": "new", "data": data}
-            assert self._meta(svg_files.apply_uploads(md, [upload], 760))["attrs"] == {
-                "layout": "center", "width": shown, "widthType": "pixel"}
+        upload = {"status": "uploaded", "file_id": "old", "new_id": "new", "data": _svg("x", width, 590)}
+        assert self._meta(svg_files.apply_uploads(md, [upload], column))["attrs"] == attrs
 
-    def test_custom_display_width_wider_than_the_column_is_capped(self) -> None:
+    def test_custom_display_width_wider_than_the_column_breaks_out(self) -> None:
         md = adf_to_markdown({"type": "doc", "version": 1, "content": [_image("old", "Flow", display=1000)]})
         meta = self._meta(svg_files.apply_uploads(md, [{"status": "uploaded", "file_id": "old", "new_id": "new"}], 760))
-        assert meta["attrs"] == {"layout": "center", "width": 760, "widthType": "pixel"}
+        assert meta["attrs"] == {"layout": "full-width", "width": 1000, "widthType": "pixel"}
+
+    def test_breakout_image_returns_to_the_column_when_the_new_version_fits(self) -> None:
+        image = _image("old", "Flow", width=1080)
+        image["attrs"]["layout"] = "full-width"
+        md = adf_to_markdown({"type": "doc", "version": 1, "content": [image]})
+        upload = {"status": "uploaded", "file_id": "old", "new_id": "new", "data": _svg("x", 600, 300)}
+        assert self._meta(svg_files.apply_uploads(md, [upload], 760))["attrs"] == {
+            "layout": "center", "width": 600, "widthType": "pixel"}
 
     def test_percentage_width_is_left_alone(self) -> None:
         image = _image("old", "Flow")
@@ -371,12 +386,12 @@ class TestRoundTrip:
         assert (media["attrs"]["width"], media["attrs"]["height"]) == (400, 400)
 
     @pytest.mark.parametrize(
-        ("appearance", "width", "shown"),
-        [(None, None, 760), ("fixed-width", None, 760), ("full-width", None, 1080), ("max", None, 1080),
-         ("fixed-width", "full", 1080), ("full-width", "narrow", 760)],
+        ("appearance", "width", "layout"),
+        [(None, None, "full-width"), ("fixed-width", None, "full-width"), ("full-width", None, "center"),
+         ("max", None, "center"), ("fixed-width", "full", "center"), ("full-width", "narrow", "full-width")],
     )
-    def test_svg_wider_than_the_page_column_is_shown_at_the_column_width(
-        self, site: Any, capsys: pytest.CaptureFixture[str], appearance: str | None, width: str | None, shown: int
+    def test_svg_wider_than_a_fixed_width_column_breaks_out_at_its_own_width(
+        self, site: Any, capsys: pytest.CaptureFixture[str], appearance: str | None, width: str | None, layout: str
     ) -> None:
         fake, commands = site
         fake.appearance = appearance
@@ -384,7 +399,7 @@ class TestRoundTrip:
         Path(svg_path).write_bytes(_svg("Billing", 1080, 590))
         _update(commands, md, capsys, width)
         (node,) = [n for n in _walk(fake.pages[PAGE]["adf"]) if n.get("type") == "mediaSingle"]
-        assert node["attrs"] == {"layout": "center", "width": shown, "widthType": "pixel"}
+        assert node["attrs"] == {"layout": layout, "width": 1080, "widthType": "pixel"}
 
     def test_svg_replaced_by_someone_else_stops_before_saving(
         self, site: Any, capsys: pytest.CaptureFixture[str]
