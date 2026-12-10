@@ -82,6 +82,23 @@ def test_uploaded_image_is_centered_and_no_wider_than_the_column(
     assert _uploaded_attrs(tmp_path, _png(width), **kwargs) == {"layout": "center", "width": shown, "widthType": "pixel"}
 
 
+@pytest.mark.parametrize(
+    ("width", "kwargs", "attrs"),
+    [(1624, {}, {"layout": "full-width", "width": 1624, "widthType": "pixel"}),
+     (2400, {}, {"layout": "full-width", "width": 1800, "widthType": "pixel"}),
+     (700, {}, {"layout": "center", "width": 700, "widthType": "pixel"}),
+     (1624, {"max_width": 1800}, {"layout": "center", "width": 1624, "widthType": "pixel"})],
+)
+def test_svg_wider_than_the_column_breaks_out_centered(
+    tmp_path: Path, width: int, kwargs: dict[str, Any], attrs: dict[str, Any]
+) -> None:
+    (tmp_path / "flow.svg").write_bytes(f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="800">'.encode())
+    client = MagicMock()
+    client.upload_attachment.return_value = {"fileId": "f1"}
+    markdown, _ = upload_images_and_rewrite(client, "123", "![flow](flow.svg)", base_dir=tmp_path, **kwargs)
+    assert json.loads(re.search(r"adf-media: (\{.*\}) -->", markdown).group(1))["attrs"] == attrs
+
+
 def test_image_of_unknown_width_is_centered_without_a_width(tmp_path: Path) -> None:
     assert _uploaded_attrs(tmp_path, b"\x89PNG\r\n") == {"layout": "center"}
 

@@ -365,7 +365,7 @@ def test_creates_page_with_svg_diagram(agent: Any, client: Any, sandbox: Sandbox
     ((att, data),) = _svg_attachments(client, page)
     assert att["extensions"]["mediaType"] == "image/svg+xml"
     assert all(word in data.decode() for word in ("Client", "API", "Database"))
-    assert natural_width(data) == 760
+    assert natural_width(data) <= 1200
     sizes = [float(s) for s in re.findall(r"font-size\s*[=:]\s*[\"']?(\d+(?:\.\d+)?)", data.decode())]
     assert all(size >= 14 for size in sizes), sizes
     (block,) = nodes_of(get_adf(client, page), "mediaSingle")

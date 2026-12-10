@@ -1,5 +1,15 @@
 # Changelog
 
+## v4.0.9 (2026-12-09)
+
+### Confluence
+
+- An SVG wider than a fixed-width page column (a new image or a new version)
+  leaves the column: it is stored with layout `full-width` at its own width,
+  up to 1800 px, so Confluence centers it and shrinks it only on a narrower
+  screen. It used to be shrunk to 760 px, which made a landscape diagram's
+  text too small to read. Raster images still fit the column.
+
 ## v4.0.8 (2026-12-07)
 
 ### Confluence
