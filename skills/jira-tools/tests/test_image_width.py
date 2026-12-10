@@ -9,7 +9,13 @@ from unittest.mock import MagicMock
 import pytest
 import responses
 from atlassian_tools.confluence_client.client import ConfluenceClient
-from atlassian_tools.confluence_client.image_upload import line_length, natural_width, upload_images_and_rewrite
+from atlassian_tools.confluence_client.converter_adf import markdown_to_adf
+from atlassian_tools.confluence_client.image_upload import (
+    colon_alts,
+    line_length,
+    natural_width,
+    upload_images_and_rewrite,
+)
 
 APPEARANCE = "https://example.atlassian.net/wiki/rest/api/content/123/property/content-appearance-published"
 
@@ -133,3 +139,8 @@ def test_set_page_appearance_creates_the_property_when_missing(client: Confluenc
     responses.add(responses.POST, "https://example.atlassian.net/wiki/rest/api/content/123/property", json={})
     client.set_page_appearance("123", "fixed-width")
     assert json.loads(responses.calls[1].request.body) == {"key": "content-appearance-published", "value": "fixed-width"}
+
+
+def test_colon_alts_lists_the_alt_texts_confluence_drops() -> None:
+    md = "![a: b](x.png)\n\n![a, b](y.png)\n\n![原圖：760](z.png)\n\n![](w.png)\n"
+    assert colon_alts(markdown_to_adf(md)) == ["a: b", "原圖：760"]

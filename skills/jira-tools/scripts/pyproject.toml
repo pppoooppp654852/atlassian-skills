@@ -1,6 +1,6 @@
 [project]
 name = "atlassian-tools"
-version = "4.0.9"
+version = "4.0.10"
 description = "Confluence wiki and Jira issue management with ADF support"
 requires-python = ">=3.10"
 dependencies = [
