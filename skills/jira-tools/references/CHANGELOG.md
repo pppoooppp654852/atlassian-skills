@@ -1,5 +1,15 @@
 # Changelog
 
+## v4.0.11 (2026-12-16)
+
+### Confluence and Jira
+
+- Every request gives up after 10 s without a connection or 120 s without
+  data, and the command fails with a "timed out" error. Requests had no
+  timeout, so a connection that died mid-request (for example when the
+  machine slept) left `update` waiting forever; one SVG upload hung for two
+  hours.
+
 ## v4.0.10 (2026-12-10)
 
 ### Confluence

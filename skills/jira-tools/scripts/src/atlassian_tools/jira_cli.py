@@ -10,6 +10,7 @@ from typing import Any
 import requests
 
 from .jira_client.client import JiraClient
+from .shared.base_client import DEFAULT_TIMEOUT
 from .jira_client.commands import JiraCommands, UserResolutionError
 from .jira_client.error_format import format_jira_error
 from .jira_client.exceptions import (
@@ -61,7 +62,7 @@ def get_project_board_id(client: JiraClient, project_key: str) -> int | None:
     url = f"https://{client.domain}/rest/agile/1.0/board"
     params = {"projectKeyOrId": project_key, "type": "scrum"}
     try:
-        response = requests.get(url, headers=client.headers, params=params)
+        response = requests.get(url, headers=client.headers, params=params, timeout=DEFAULT_TIMEOUT)
         if response.status_code != 200:
             return None
         boards = response.json().get("values", [])
@@ -73,7 +74,9 @@ def get_project_board_id(client: JiraClient, project_key: str) -> int | None:
 def get_active_sprints(client: JiraClient, board_id: int) -> list[dict[str, Any]]:
     url = f"https://{client.domain}/rest/agile/1.0/board/{board_id}/sprint"
     try:
-        response = requests.get(url, headers=client.headers, params={"state": "active"})
+        response = requests.get(
+            url, headers=client.headers, params={"state": "active"}, timeout=DEFAULT_TIMEOUT
+        )
         if response.status_code != 200:
             return []
         return response.json().get("values", [])
@@ -101,7 +104,7 @@ def add_issue_to_sprint(
     url = f"https://{client.domain}/rest/agile/1.0/sprint/{sprint_id}/issue"
     try:
         response = requests.post(
-            url, headers=client.headers, json={"issues": issue_keys}
+            url, headers=client.headers, json={"issues": issue_keys}, timeout=DEFAULT_TIMEOUT
         )
         return response.status_code == 204
     except requests.RequestException:

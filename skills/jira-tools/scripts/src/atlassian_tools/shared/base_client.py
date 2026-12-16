@@ -12,6 +12,18 @@ _ClientT = TypeVar("_ClientT", bound="BaseAtlassianClient")
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_TIMEOUT = (10, 120)
+
+
+class TimeoutSession(requests.Session):
+    def __init__(self, timeout: tuple[float, float] = DEFAULT_TIMEOUT) -> None:
+        super().__init__()
+        self.timeout = timeout
+
+    def request(self, method: str | bytes, url: str | bytes, *args: Any, **kwargs: Any) -> requests.Response:
+        kwargs.setdefault("timeout", self.timeout)
+        return super().request(method, url, *args, **kwargs)
+
 
 class BaseAtlassianClient:
     default_error_class: type[AtlassianAPIError] = AtlassianAPIError
@@ -33,7 +45,7 @@ class BaseAtlassianClient:
     def __init__(self, domain: str, email: str, api_token: str) -> None:
         self.base_url = self._api_base_url(domain)
         self.domain = domain
-        self._session = requests.Session()
+        self._session = TimeoutSession()
         self._session.headers.update(self._make_headers(email, api_token))
 
     @property
@@ -47,7 +59,7 @@ class BaseAtlassianClient:
             instance.base_url = cls._oauth_api_base_url(creds.cloud_id)
             site = creds.site_url or ""
             instance.domain = site.replace("https://", "").replace("http://", "")
-            instance._session = requests.Session()
+            instance._session = TimeoutSession()
             instance._session.headers.update(
                 {
                     "Authorization": f"Bearer {creds.access_token}",
