@@ -1,5 +1,12 @@
 # Changelog
 
+## v4.0.12 (2026-12-16)
+
+### Internal
+
+- Removed the docstrings in `confluence_client/image_upload.py` that broke the
+  repo's no-comments rule. No change in behavior.
+
 ## v4.0.11 (2026-12-16)
 
 ### Confluence and Jira

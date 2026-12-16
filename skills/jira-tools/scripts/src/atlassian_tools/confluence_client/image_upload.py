@@ -22,11 +22,6 @@ def line_length(appearance: str | None) -> int:
 
 
 def fit_width(attrs: dict[str, Any], width: int, max_width: int, *, breakout: bool) -> None:
-    """Show an image `width` px wide in a page whose column is `max_width`.
-
-    A wider image shrinks to the column, except a `breakout` one (an SVG drawn
-    wide on purpose): it leaves the column, centered, up to the widest page.
-    """
     if breakout and width > max_width:
         attrs.update(layout="full-width", width=min(width, WIDE_LINE_LENGTH), widthType="pixel")
         return
@@ -93,7 +88,6 @@ _REF_RE = re.compile(
 
 
 def colon_alts(adf: Any) -> list[str]:
-    """Alt texts Confluence Cloud drops on save: it keeps no alt that holds a colon."""
     alts: list[str] = []
     if isinstance(adf, dict):
         alt = (adf.get("attrs") or {}).get("alt") if adf.get("type") == "media" else None
